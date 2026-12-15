@@ -1,6 +1,6 @@
 # Zigveil contributor and agent guide
 
-Zigveil is a Zig 0.17.0 Linux TCP passthrough daemon. Keep its scope small: inspect
+Zigveil is a Zig 0.17.1 Linux TCP passthrough daemon. Keep its scope small: inspect
 the initial ClientHello, choose a static SNI route or default backend, forward
 every original byte unchanged. Fallback alone may prepend an optional PROXY v2 header.
 
@@ -71,7 +71,7 @@ Read the relevant project guides before changing behavior:
 
 ## Change discipline
 
-Use authoritative Zig 0.17.0 sources for API signatures. Do not translate old
+Use authoritative Zig 0.17.1 sources for API signatures. Do not translate old
 `std.net`/`std.posix` examples by guesswork. Keep the raw syscall boundary focused.
 Test behavior through the production engine with artificial partial I/O, then
 verify OS interactions through Linux integration tests. Report actual test results;
@@ -83,7 +83,7 @@ structural choices. Quantified performance claims need controlled measurements
 with workload, capacity, build mode, CPU/kernel versions and raw data. Keep the
 architecture justified by this project's own requirements and measurements.
 
-Use only Zig 0.17.0 throughout builds, CI and benchmarks. Optional benchmark
+Use only Zig 0.17.1 throughout builds, CI and benchmarks. Optional benchmark
 baselines must support that release and use the same compiler as the candidate.
 Baseline builds, instrumentation and profiling are explicit comparison/diagnostic
 choices. Keep one-off measurements and compiler-inspection output out of the source tree.
@@ -93,7 +93,7 @@ checks successful full CI for the source code; a documentation-only CI result is
 classification, not executable validation. Use the unchanged code revision's full
 run or manual full CI for that SHA. Publication builds directly without repeating CI
 or querying/waiting for runs. Retain smoke checks of built digests and platform
-validation before tags. Docker cache scopes must match architecture, CPU profile
+validation before tags. Docker cache scopes must match Zig release, architecture, CPU profile
 and production mode.
 
 The runtime is scratch with a direct exec-form daemon ENTRYPOINT and a default

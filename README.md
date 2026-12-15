@@ -1,7 +1,7 @@
 # Zigveil
 
 [![Linux CI](https://github.com/XXcipherX/zigveil/actions/workflows/ci.yml/badge.svg)](https://github.com/XXcipherX/zigveil/actions/workflows/ci.yml)
-[![Zig 0.17.0](https://img.shields.io/badge/Zig-0.17.0-f7a41d)](https://ziglang.org/download/0.17.0/release-notes.html)
+[![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d)](https://ziglang.org/news/0.17.1-released/)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A small Linux TCP passthrough proxy in Zig. Zigveil inspects the first TLS
@@ -38,7 +38,7 @@ Fallback alone can opt into a PROXY v2 preamble carrying the accepted socket's e
 
 ## Build and test
 
-Use exactly **Zig 0.17.0**, without a prerelease or build suffix. Supported targets
+Use exactly **Zig 0.17.1**, without a prerelease or build suffix. Supported targets
 are Linux x86_64 and aarch64.
 
 ```sh
@@ -91,8 +91,11 @@ The addresses above are documentation examples; replace them with your backends.
 Route names match case-insensitively after ASCII lowercasing. Use punycode for
 internationalized domains. Wildcards, trailing dots, empty labels, IP literals as
 SNI and labels longer than 63 bytes are rejected. Hostnames are at most 253 bytes.
-Use `[2001:db8::10]:443` for IPv6 endpoints. Ports are mandatory and nonzero;
-backends also accept `backend.example.com:443`. The same formats work for `fallback`.
+Use `[2001:db8::10]:443` for IPv6 endpoints. Zig 0.17.1 also accepts a dotted
+IPv4 suffix such as `[2001:db8::192.0.2.1]:443`. Of the IPv6 literals, only
+IPv4-mapped addresses (`::ffff:0:0/96`) count as IPv4 for backend validation.
+Ports are mandatory and nonzero. Backends also accept `backend.example.com:443`.
+The same formats work for `fallback`.
 The listener remains a numeric IP endpoint. Backend names use ASCII DNS labels
 or punycode; an optional final dot marks an absolute name. URLs, paths and omitted
 ports are rejected.
@@ -334,9 +337,10 @@ with **Actions → Publish Docker image → Run workflow**. Linux CI runs separa
 publication neither repeats its test matrix nor queries or waits for its result.
 
 It builds on native Ubuntu 26.04 amd64/arm64 runners, importing matching Docker
-caches from CI and previous publications for the selected CPU profile and fast/safe
-mode. Cache availability depends on GitHub's branch access rules. Each image is
-pushed by digest and smoke-tested; runnable platforms are checked before applying
+caches from CI and previous publications for the same Zig release, architecture,
+CPU profile and fast/safe mode. Cache availability depends on GitHub's branch
+access rules. Each image is pushed by digest and smoke-tested. The workflow
+checks runnable platforms before applying
 tags. Published tags include the selected tag, optional `latest`, and
 `sha-<commit>`. An optional amd64 image uses the `x86_64_v3` CPU profile and receives
 the corresponding `-amd64-v3` tags.

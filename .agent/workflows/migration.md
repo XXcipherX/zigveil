@@ -5,7 +5,7 @@ description: Controlled binary/config or host migration for static TLS passthrou
 # Service upgrades and host migration
 
 1. Preserve the current binary, commit identity and configuration for rollback.
-2. Verify the new binary's CI, exact Zig 0.17.0 version and resource contract.
+2. Verify the new binary's CI, exact Zig 0.17.1 version and resource contract.
 3. Validate the new config with `--check`; test each backend using the real client
    protocol and inspect aggregate counters on the new listener.
 4. For host migration, route clients to the new IP only after it passes those checks.

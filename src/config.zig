@@ -277,6 +277,8 @@ test "routes and fallback reject exact and wildcard-loopback self targets" {
         .{ "[::]:443", "[::1]:443" },
         .{ "0.0.0.0:443", "[::ffff:127.0.0.1]:443" },
         .{ "127.0.0.1:443", "[::ffff:127.0.0.1]:443" },
+        .{ "127.0.0.1:443", "[::ffff:7f00:1]:443" },
+        .{ "[2001:db8::c000:201]:443", "[2001:db8::192.0.2.1]:443" },
     };
     for (cases) |case| for ([_]bool{ false, true }) |fallback| {
         try checkEndpointConfig(case[0], case[1], fallback, error.BackendEqualsListener);
@@ -296,6 +298,7 @@ test "self target validation preserves other ports, remote peers and V6ONLY inde
         .{ "[::]:443", "[::ffff:127.0.0.1]:443" },
         .{ "0.0.0.0:443", "[::1]:443" },
         .{ "0.0.0.0:443", "[::ffff:203.0.113.10]:443" },
+        .{ "127.0.0.1:443", "[2001:db8::127.0.0.1]:443" },
     };
     for (cases) |case| for ([_]bool{ false, true }) |fallback| {
         try checkEndpointConfig(case[0], case[1], fallback, null);

@@ -10,7 +10,7 @@ latency/churn without data warmup do not allocate that pattern.
 
 ## Paired measurements
 
-The manual **Benchmarks** workflow uses exactly Zig 0.17.0 on native Ubuntu 26.04
+The manual **Benchmarks** workflow uses exactly Zig 0.17.1 on native Ubuntu 26.04
 runners. By default it measures the ordinary candidate and a direct-origin control.
 An explicitly supplied baseline is built on the same runner with the same compiler
 and uses the candidate's harness. The coordinator rotates variant
@@ -31,7 +31,7 @@ Empty `baseline` omits that build. `instrumentation=false` omits the diagnostic
 binary; both are the defaults. Profiling defaults to `basic`; `perf-stat` and
 `perf-record` are explicit diagnostic choices. For a code comparison, supply the
 full production commit immediately before the change. That revision must support
-Zig 0.17.0. Match baseline/candidate configuration to isolate the code change.
+Zig 0.17.1. Match baseline/candidate configuration to isolate the code change.
 Actions passes the same explicit CPU profile to candidate, baseline and diagnostic
 builds. Raw metadata and the job summary record both comparison CPU profiles.
 
@@ -168,7 +168,7 @@ Metadata records both revisions, compiler/build/options, CPU model/count/affinit
 kernel, visible frequency/governor, NUMA, cgroup quota/cpuset/memory limits, fd
 limits, TCP/pipe sysctls, parameters and perf capabilities. Unavailable values
 are `null`. Artifacts include child logs, configurations and before/after resources.
-Both candidate and optional baseline use exact Zig 0.17.0 with `-Doptimize=fast`.
+Both candidate and optional baseline use exact Zig 0.17.1 with `-Doptimize=fast`.
 Metadata records
 `candidate_zig_version`, `baseline_zig_version` and each build mode; the job also
 verifies the installed compiler and prints the build settings. Keep CPU, rings,

@@ -51,7 +51,7 @@ def smoke(image):
     assert metadata["Config"]["Cmd"] == ["/etc/zigveil/config.json"], metadata["Config"]
     print(f"Runtime image size: {metadata['Size']} bytes")
     version = command(*common, image, "--version").stderr
-    assert "zigveil 0.1.0 (Zig 0.17.0," in version, version
+    assert "zigveil 0.1.0 (Zig 0.17.1," in version, version
     assert "Usage: zigveil CONFIG.json" in command(*common, image, "--help").stderr
     missing = command(*common, image, check=False)
     assert missing.returncode and "cannot read config /etc/zigveil/config.json: OpenFailed" in missing.stderr, missing

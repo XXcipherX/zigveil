@@ -6,13 +6,13 @@ Zigveil forwards long-lived opaque TCP streams. Routing happens once; bulk copyi
 kernel TCP work, syscall cost and queue scheduling dominate sustained traffic.
 The proxy preserves the complete TCP byte sequence and holds no TLS secrets.
 
-The implementation uses Zig 0.17.0 standard library types, pure parsers and direct
+The implementation uses Zig 0.17.1 standard library types, pure parsers and direct
 Linux syscalls. `std.process.Init.Minimal` passes arguments without initializing
 `std.Io.Threaded` automatically. `std.Io.net.IpAddress.parseLiteral` supplies numeric
 address parsing. Hostname backends use an explicitly scoped startup resolver that
 is destroyed before the raw-syscall serving loop. Version-specific signatures were checked
-against the 0.17.0 standard library.
-See the [official release notes](https://ziglang.org/download/0.17.0/release-notes.html).
+against the 0.17.1 standard library.
+See the [Zig 0.17.1 release announcement](https://ziglang.org/news/0.17.1-released/).
 
 ## Decision: level-triggered epoll
 
@@ -158,7 +158,7 @@ The listener remains numeric. `Config.parseWithResolver` substitutes only startu
 lookup for unit tests; the production route/relay types still contain numeric
 `IpAddress` values.
 
-The startup lookup uses Zig 0.17.0 networking/DNS types with project-owned
+The startup lookup uses Zig 0.17.1 networking/DNS types with project-owned
 search-name bounds. It reads `/etc/hosts` first, handles localhost, then takes one
 Linux resolver configuration snapshot for all search candidates and queries.
 Invalid or overlong composed names are skipped before copying/query encoding;
@@ -168,7 +168,9 @@ normal startup error, including `--check`. Hosts/localhost resolution bypasses i
 Each queried name has a boot-clock deadline from the resolver timeout setting.
 Clamp each retry deadline to that overall deadline and check the clock before
 every receive batch: ready datagrams can complete an I/O operation even after its
-timeout expires. Discarded packets, duplicate answers and immediate receive errors
+timeout expires. Process the returned messages before handling the batch error
+because a later receive can fail after earlier datagrams succeeded.
+Discarded packets, duplicate answers and immediate receive errors
 must not keep a retry alive indefinitely. Exhaustion returns `NameServerFailure`.
 Each configured hostname resolves once before bind, including `--check`. Lookup
 errors prevent startup. The first IPv4 answer is selected, otherwise the first IPv6;
@@ -607,7 +609,7 @@ Exclusive serving ownership makes another connection's concurrent borrow of that
 | Portable CPU baseline | The ordinary binary uses baseline CPU requirements; the Docker amd64-v3 profile is an explicit alternative. |
 | Adaptive buffered I/O | Each drained short-message direction returns to buffered forwarding and may reactivate splice for later bulk data independently of its peer direction. |
 
-For dataplane changes, select an explicit production revision supporting Zig 0.17.0
+For dataplane changes, select an explicit production revision supporting Zig 0.17.1
 and compare ordinary fast builds on the same runner. Keep rings, chunk/credit,
 process count and build settings matched. Measure loaded latency and actor CPU
 alongside throughput; diagnostic builds are separate opt-in variants. Current

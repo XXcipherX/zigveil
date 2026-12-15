@@ -7,7 +7,7 @@ description: Runtime ownership, bounded resources, SNI routing and opaque TCP re
 
 ## Stack and intent
 
-- Zig 0.17.0, Linux x86_64/aarch64, standard library only, no libc dependency.
+- Zig 0.17.1, Linux x86_64/aarch64, standard library only, no libc dependency.
 - One process, 1..16 independent level-triggered epoll owners; default one.
 - Optional externally managed SO_REUSEPORT processes; limits remain per process.
 - Static numeric addresses after startup hostname resolution; immutable JSON config.
@@ -200,5 +200,5 @@ or latency improvement or choosing capacity limits from performance results.
 Review the [dataplane choices](../../../docs/DESIGN.md#dataplane-choices) before
 changing event dispatch, readiness handling, fairness quanta or pipe ownership.
 Dataplane changes must preserve paired ordinary fast performance, including loaded
-latency and CPU/Gbit, with an explicit Zig 0.17.0 baseline. Diagnostic benchmark
+latency and CPU/Gbit, with an explicit Zig 0.17.1 baseline. Diagnostic benchmark
 builds are opt-in and measure the observer effect.

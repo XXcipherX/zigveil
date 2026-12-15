@@ -17,7 +17,7 @@ verify real traffic after configuration changes. Selected backend failures never
 
 ## Image publication and Compose
 
-`Dockerfile` builds native Linux amd64/arm64 images with verified Zig 0.17.0 archives.
+`Dockerfile` builds native Linux amd64/arm64 images with verified Zig 0.17.1 archives.
 Generic images and ordinary builds use baseline CPU requirements. Full Linux CI
 also validates amd64 x86_64_v3; keep each production CPU profile in that matrix.
 The publish workflow builds by digest on native Ubuntu 26.04 runners, verifies
@@ -38,7 +38,7 @@ publishing. Documentation-only CI classifies changed paths; it does not run bina
 checks. Use the unchanged code revision's full run or manually run full CI for that
 SHA. Publication builds directly; it does not repeat the Linux CI matrix,
 query existing runs or wait for their results. Keep the ordinary CI independent.
-Import CI and publication Docker caches with matching architecture, CPU profile
+Import CI and publication Docker caches with matching Zig release, architecture, CPU profile
 and fast/safe mode; cache misses must still permit a normal image build.
 Keep digest smoke checks and platform validation before publishing any tags.
 One build matrix covers generic amd64/arm64 and the optional amd64-v3 profile.

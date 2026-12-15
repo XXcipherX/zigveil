@@ -23,6 +23,8 @@ on:
 permissions:
   contents: read
   packages: write
+env:
+  ZIG_VERSION: '0.17.1'
 concurrency:
   group: docker-image
   cancel-in-progress: false
@@ -93,14 +95,15 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           build-args: |
+            ZIG_VERSION=${{ env.ZIG_VERSION }}
             PRODUCTION_MODE=${{ inputs.production_mode }}
             ZIGVEIL_CPU=${{ matrix.cpu }}
           outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ matrix.cpu == 'x86_64_v3' && needs.prepare.outputs.v3_labels || needs.prepare.outputs.labels }}
           cache-from: |
-            type=gha,scope=ci-docker-${{ matrix.cache }}-${{ inputs.production_mode }}
-            type=gha,scope=publish-${{ matrix.cache }}-${{ inputs.production_mode }}
-          cache-to: type=gha,scope=publish-${{ matrix.cache }}-${{ inputs.production_mode }},mode=max
+            type=gha,scope=ci-docker-${{ env.ZIG_VERSION }}-${{ matrix.cache }}-${{ inputs.production_mode }}
+            type=gha,scope=publish-${{ env.ZIG_VERSION }}-${{ matrix.cache }}-${{ inputs.production_mode }}
+          cache-to: type=gha,scope=publish-${{ env.ZIG_VERSION }}-${{ matrix.cache }}-${{ inputs.production_mode }},mode=max
       - name: Verify image and export digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

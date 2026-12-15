@@ -1,4 +1,4 @@
-ARG ZIG_VERSION=0.17.0
+ARG ZIG_VERSION=0.17.1
 FROM debian:trixie-slim AS builder
 ARG ZIG_VERSION
 ARG TARGETARCH
@@ -6,14 +6,14 @@ ARG PRODUCTION_MODE=fast
 ARG ZIGVEIL_CPU=baseline
 
 RUN set -eu; \
-    test "$ZIG_VERSION" = 0.17.0; \
+    test "$ZIG_VERSION" = 0.17.1; \
     apt-get update; \
     apt-get install -y --no-install-recommends binutils ca-certificates curl xz-utils; \
     rm -rf /var/lib/apt/lists/*; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
-      amd64) zig_arch=x86_64; sha=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026 ;; \
-      arm64) zig_arch=aarch64; sha=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8 ;; \
+      amd64) zig_arch=x86_64; sha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;; \
+      arm64) zig_arch=aarch64; sha=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;; \
       *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
     curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \

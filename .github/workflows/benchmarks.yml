@@ -13,7 +13,7 @@ on:
         default: '3'
         type: string
       baseline:
-        description: Optional Zig 0.17.0 baseline ref, built on this same runner
+        description: Optional Zig 0.17.1 baseline ref, built on this same runner
         default: ''
         type: string
       workloads:
@@ -49,6 +49,8 @@ on:
         default: '{}'
 permissions:
   contents: read
+env:
+  ZIG_VERSION: '0.17.1'
 jobs:
   benchmark:
     name: Benchmark ${{ matrix.arch }}
@@ -67,20 +69,21 @@ jobs:
           ref: ${{ inputs.baseline }}
           path: .baseline
           persist-credentials: false
-      - name: Zig 0.17.0 from the official release (verified SHA-256)
+      - name: Zig ${{ env.ZIG_VERSION }} from the official release (verified SHA-256)
         shell: bash
         env:
           ZIG_ARCH: ${{ matrix.arch == 'amd64' && 'x86_64' || 'aarch64' }}
-          ZIG_SHA: ${{ matrix.arch == 'amd64' && '1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026' || '9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8' }}
+          ZIG_SHA: ${{ matrix.arch == 'amd64' && '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a' || 'a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795' }}
         run: |
           set -euo pipefail
+          dist="zig-${ZIG_ARCH}-linux-${ZIG_VERSION}"
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/zig.tar.xz" \
-            "https://ziglang.org/download/0.17.0/zig-${ZIG_ARCH}-linux-0.17.0.tar.xz"
+            "https://ziglang.org/download/$ZIG_VERSION/$dist.tar.xz"
           echo "$ZIG_SHA  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          test "$("$RUNNER_TEMP/zig-${ZIG_ARCH}-linux-0.17.0/zig" version)" = 0.17.0
-          "$RUNNER_TEMP/zig-${ZIG_ARCH}-linux-0.17.0/zig" version
-          echo "$RUNNER_TEMP/zig-${ZIG_ARCH}-linux-0.17.0" >> "$GITHUB_PATH"
+          test "$("$RUNNER_TEMP/$dist/zig" version)" = "$ZIG_VERSION"
+          "$RUNNER_TEMP/$dist/zig" version
+          echo "$RUNNER_TEMP/$dist" >> "$GITHUB_PATH"
       - name: Build ordinary production fast
         env:
           BENCH_OPTIONS: ${{ inputs.options }}
@@ -90,8 +93,9 @@ jobs:
           splice=$(python3 -c 'import json,os; v=json.loads(os.environ["BENCH_OPTIONS"]).get("relay_splice",True); assert type(v) is bool; print(str(v).lower())')
           echo "BENCH_CPU=$cpu" >> "$GITHUB_ENV"
           echo "BENCH_SPLICE=$splice" >> "$GITHUB_ENV"
+          echo "BENCH_ZIG_VERSION=$(zig version)" >> "$GITHUB_ENV"
           zig build -Doptimize=fast -Dcpu="$cpu" -Drelay_splice="$splice" -Dbench_tools=true --prefix "$RUNNER_TEMP/candidate"
-      - name: Build optional baseline with Zig 0.17.0
+      - name: Build optional baseline with Zig ${{ env.ZIG_VERSION }}
         if: inputs.baseline != ''
         working-directory: .baseline
         env:
@@ -114,7 +118,6 @@ jobs:
           BENCH_BUILD_MODE: fast
           BENCH_DURATION: ${{ inputs.duration }}
           BENCH_REPEATS: ${{ inputs.repeats }}
-          BENCH_ZIG_VERSION: '0.17.0'
           BENCH_WORKLOADS: ${{ inputs.workloads }}
           BENCH_RINGS: ${{ inputs.rings }}
           BENCH_PROFILING: ${{ inputs.profiling }}

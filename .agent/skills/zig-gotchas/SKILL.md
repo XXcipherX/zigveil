@@ -1,6 +1,6 @@
 ---
 name: zigveil-zig-gotchas
-description: Zig 0.17.0 API and Linux syscall details relevant to this project's dataplane.
+description: Zig 0.17.1 API and Linux syscall details relevant to this project's dataplane.
 ---
 
 # Zig and Linux pitfalls
@@ -16,7 +16,7 @@ description: Zig 0.17.0 API and Linux syscall details relevant to this project's
 - `std.Build.createModule` plus `addExecutable(.{ .root_module = ... })`.
 - `std.json.parseFromSlice`: reject unknown fields; retain parsed owner through serving.
 
-Check the installed 0.17.0 standard library or the tagged official source before
+Check the installed 0.17.1 standard library or the tagged official source before
 using a new API. ArrayList and std.Io APIs differ from older Zig releases.
 Zig resolves literal imports in test declarations even while compiling a daemon.
 Keep parser fixture-dependent cases in client_hello_test.zig, imported by the unit

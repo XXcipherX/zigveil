@@ -6,7 +6,7 @@ description: Development, review and CI-parity checks for Zigveil.
 
 1. Read AGENTS.md and the applicable skills. Trace ownership and phase transitions
    before editing. Confirm the change serves the narrow passthrough workload.
-2. Use Zig 0.17.0 API sources and Linux documentation to resolve uncertain signatures
+2. Use Zig 0.17.1 API sources and Linux documentation to resolve uncertain signatures
    or semantics. Keep assumptions distinguishable from measured evidence.
 3. Add focused tests for changed behavior through the production state machine.
    Parser tests must exercise malformed lengths and fragmentation under safety checks.
@@ -59,7 +59,7 @@ Manual publication builds directly, while the operator checks that ordinary Linu
 CI succeeded for the source code. A documentation-only source commit needs its
 unchanged code revision's full run or a manual full run for that SHA. Do not repeat
 the matrix or add run-status
-queries/waits to publication. Keep Docker cache scopes aligned by architecture,
+queries/waits to publication. Keep Docker cache scopes aligned by Zig release, architecture,
 CPU profile and fast/safe mode; published digests still need smoke and platform
 checks.
 Mandatory shared-splice workloads use --require-workloads, so topology refusal
@@ -135,7 +135,7 @@ availability is a measured capability, not a prerequisite; missing counters are 
 Run `test/bench_lab.py` against an instrumented binary and instrumented unit tests in
 debug, safe and fast. safe unit coverage also checks the
 buffered control. For structural dataplane changes, select an explicit production
-baseline compatible with Zig 0.17.0 and compare ordinary fast builds using the same
+baseline compatible with Zig 0.17.1 and compare ordinary fast builds using the same
 compiler. Keep the same explicit CPU profile on candidate, baseline and diagnostic
 builds; record both comparison profiles in metadata and the summary. Baseline and
 diagnostic benchmark builds are opt-in. Repeat and localize any sustained regression;
