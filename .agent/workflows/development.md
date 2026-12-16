@@ -96,8 +96,10 @@ CPU profile, instrumented and buffered builds, and the scratch restart smoke.
 The suite reuses existing real TLS, PROXY v2, FIN, reset and duplex cases, then
 checks distinct owners, summed bytes, partition limits, acknowledged levels,
 muted snapshots, repeated stop, no children and listener reclamation. Unit tests
-inject comptime init/spawn/event-loop failure through the production lifecycle;
-keep those hooks absent from shipping config/environment. The baseline amd64 CI
+inject comptime init/spawn/event-loop failure through the production lifecycle.
+Require the exact injected startup error before checking joins, signal scope,
+completion fd and listener cleanup. Keep those hooks absent from shipping
+config/environment. The baseline amd64 CI
 also runs safe units and real multi-worker relay with `-Dtsan=true`. Pass `--tsan`
 to the worker harness only for that binary; its exact thread count includes one
 sanitizer background thread. Normal builds retain strict serving-thread counts.

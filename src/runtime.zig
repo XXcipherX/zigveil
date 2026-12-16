@@ -307,11 +307,13 @@ test "partial worker init and spawn failures join started threads and release li
         defer config.deinit(std.testing.allocator);
         var log: logging.Logger = .{ .level = .none };
         var runtime: Runtime = .{};
-        if (runtime.start(std.testing.allocator, &config, &log, faults)) |_| {
-            runtime.finish();
-            return error.ExpectedStartupFailure;
-        } else |_| {}
+        // An unexpected success still owns live threads waiting at the gate.
+        defer if (runtime.signals != null) runtime.finish();
+        const expected = if (faults.init_at != null) error.InjectedWorkerInitFailure else error.InjectedWorkerSpawnFailure;
+        try std.testing.expectError(expected, runtime.start(std.testing.allocator, &config, &log, faults));
         try std.testing.expectEqual(@as(usize, 0), runtime.count);
+        try std.testing.expect(runtime.signals == null);
+        try std.testing.expectEqual(@as(i32, -1), runtime.reply_fd);
         const listener = try net.listen(config.listen, false);
         net.close(listener);
     }
