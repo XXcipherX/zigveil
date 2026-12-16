@@ -98,6 +98,18 @@ class Laboratory(unittest.TestCase):
             self.skipTest("supply --normal-binary")
         self.assertNotIn(b'{"event":"dataplane"', Path(NORMAL).read_bytes())
 
+    def test_paired_trials_alternate_across_repeats(self):
+        for control in ("direct", "baseline"):
+            args = SimpleNamespace(variants=[control, "candidate"], cases=[("bulk", 10)], rings=[65536], repeats=4)
+            self.assertEqual([control, "candidate", "candidate", control] * 2,
+                             [variant for _, _, variant, _, _ in ci.trial_order(args)])
+
+    def test_ring_sweep_reverses_without_repeating_direct_control(self):
+        args = SimpleNamespace(variants=["direct", "candidate"], cases=[("bulk", 10)], rings=[4096, 65536], repeats=2)
+        self.assertEqual([("direct", 0), ("candidate", 4096), ("candidate", 65536),
+                          ("candidate", 65536), ("candidate", 4096), ("direct", 0)],
+                         [(variant, ring) for _, _, variant, ring, _ in ci.trial_order(args)])
+
     def test_paired_statistics_do_not_substitute_unpaired_medians(self):
         value = ci.paired([1, 10, 100], [2, 11, 100])
         self.assertAlmostEqual(10, value["delta_percent"])

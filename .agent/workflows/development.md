@@ -122,7 +122,9 @@ Python payload-pattern initialization is lazy but must finish before data warmup
 and ready/go, including bulk with warmup disabled. Preserve its seed/content and
 full byte validation; never move first-time generation into a measured window.
 
-For dataplane work, compare baseline/candidate in one Benchmarks job. Check separate
+For dataplane work, compare baseline/candidate in one Benchmarks job. Verify
+AB/BA ordering for two variants and one direct control per workload and repetition
+when selected. Reverse only the ring sweep. Check separate
 generator/origin CPU, measurement-window skew, repeated paired deltas, tail latency
 under bulk load, exact payload validation and post-drain fd ownership.
 Bracket each proxy byte-counter capture with CPU samples, including tick uncertainty

@@ -597,6 +597,18 @@ def decision(group):
     return "no resolved change"
 
 
+def trial_order(args):
+    for repeat in range(1, args.repeats + 1):
+        # A single rotation alternates two variants. Reverse only the ring sweep.
+        shift = (repeat - 1) % len(args.variants)
+        variants = args.variants[shift:] + args.variants[:shift]
+        for mode, count in args.cases:
+            for ring in (args.rings if repeat % 2 else reversed(args.rings)):
+                for variant in variants:
+                    if variant != "direct" or ring == args.rings[0]:
+                        yield mode, count, variant, 0 if variant == "direct" else ring, repeat
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
@@ -726,16 +738,8 @@ def main():
     os.sched_setaffinity(0, {cpus[min(required_cpus, len(cpus) - 1)]})
     records = []
     try:
-        for repeat in range(1, args.repeats + 1):
-            for mode, count in args.cases:
-                for ring in (args.rings if repeat % 2 else list(reversed(args.rings))):
-                    shift = (repeat - 1) % len(args.variants)
-                    variants = args.variants[shift:] + args.variants[:shift]
-                    if repeat % 2 == 0:
-                        variants = list(reversed(variants))
-                    for variant in variants:
-                        if variant != "direct" or ring == args.rings[0]:
-                            records.append(trial(args, mode, count, variant, 0 if variant == "direct" else ring, repeat, capability))
+        for mode, count, variant, ring, repeat in trial_order(args):
+            records.append(trial(args, mode, count, variant, ring, repeat, capability))
         if args.profiling == "perf-record" and capability["available"]:
             mode, count = next(((m, n) for m, n in args.cases if m == "bulk" and n >= 100), ("bulk", 100))
             records.append(trial(args, mode, count, "candidate", args.rings[0], 0, capability, diagnostic=True))

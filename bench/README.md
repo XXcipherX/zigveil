@@ -13,8 +13,9 @@ latency/churn without data warmup do not allocate that pattern.
 The manual **Benchmarks** workflow uses exactly Zig 0.17.1 on native Ubuntu 26.04
 runners. By default it measures the ordinary candidate and a direct-origin control.
 An explicitly supplied baseline is built on the same runner with the same compiler
-and uses the candidate's harness. The coordinator rotates variant
-order between repetitions, reverses the ring sweep, and retains every trial,
+and uses the candidate's harness. The coordinator rotates variants by one place
+per repetition (AB, BA for two variants) and reverses the ring sweep independently.
+The direct control runs once per workload per repetition. Every trial is retained,
 including failures. amd64 and arm64 results are separate.
 
 ```sh
