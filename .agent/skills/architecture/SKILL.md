@@ -187,6 +187,9 @@ deadline is due, avoiding per-packet heap changes. Prefix expiry remains enabled
 when idle expiry is disabled. Socket and expiration quotas bound each event batch.
 Accept's 64-attempt budget includes EINTR and per-connection network failures.
 Only resource pressure pauses listener interest; fatal accept failures stop serving.
+On ENOSPC/ENOMEM adding a data watch, drop that slot, preserve the epoll errno
+and end admission for 250 ms. Retry listener ADD under the same pressure without
+dropping other slots. Keep initial registration and MOD failures fatal.
 
 ## Change review checklist
 

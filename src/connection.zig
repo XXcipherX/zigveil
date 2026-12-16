@@ -18,7 +18,7 @@ const short_read_limit = 32;
 
 pub const Connect = struct { fd: i32, complete: bool };
 pub const State = enum { hello, connecting, relaying, closed };
-pub const CloseReason = enum { complete, invalid_hello, no_route, connect_failed, proxy_metadata_failed, io_error, timeout, stopping };
+pub const CloseReason = enum { complete, invalid_hello, no_route, connect_failed, proxy_metadata_failed, epoll_pressure, io_error, timeout, stopping };
 pub const Direction = struct {
     buffer: Buffer,
     eof: bool = false,

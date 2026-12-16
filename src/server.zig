@@ -11,6 +11,7 @@ const metrics = @import("metrics.zig");
 const relay_pipe = @import("relay_pipe.zig");
 const Signals = @import("signals.zig").Signals;
 const workers = @import("worker_control.zig");
+const WatchFailure = struct { side: @import("io_result.zig").Side, errno: linux.E };
 const Slot = struct {
     conn: Connection = undefined,
     staging: ?u32 = null,
@@ -99,7 +100,7 @@ pub const Server = struct {
     }
 
     pub fn deinit(self: *Server) void {
-        for (self.pool.entries, 0..) |entry, index| if (entry.used) self.drop(@intCast(index));
+        for (self.pool.entries, 0..) |entry, index| if (entry.used) self.drop(@intCast(index), null);
         self.io.deinit();
         net.close(self.listener);
         net.close(self.epoll);
@@ -200,24 +201,21 @@ pub const Server = struct {
                 const old_state = conn.state;
                 conn.expire(&self.io, self.config, now, &self.counts);
                 if (conn.state == .closed) {
-                    self.drop(timer.slot);
+                    self.drop(timer.slot, null);
                 } else if (conn.state != old_state) {
                     // A hello deadline can select fallback and create a backend.
                     conn.drive(&self.io, self.config, now, false, &self.counts);
                     try self.reconcile(timer.slot);
                 } else self.timers.set(timer.slot, conn.deadline(self.config.raw.value));
             }
-            if (!self.listener_registered and now >= self.accept_resume_ms) {
-                try control(self.epoll, linux.EPOLL.CTL_ADD, self.listener, linux.EPOLL.IN, 0, &self.io.metrics);
-                self.listener_registered = true;
-            }
+            if (!self.listener_registered and now >= self.accept_resume_ms) try self.resumeAdmission(now, controlStatus);
             if (self.config.raw.value.stats_interval_ms != 0 and now >= stats) {
                 self.log.periodic(now, &self.counts);
                 stats = now + self.config.raw.value.stats_interval_ms;
             }
             self.log.tick(now);
         }
-        for (self.pool.entries, 0..) |entry, index| if (entry.used) self.drop(@intCast(index));
+        for (self.pool.entries, 0..) |entry, index| if (entry.used) self.drop(@intCast(index), null);
         if (threaded) self.log.flush() else self.log.stopped(&self.counts);
     }
 
@@ -242,6 +240,26 @@ pub const Server = struct {
         self.listener = -1;
     }
 
+    fn pauseAdmission(self: *Server, now: u64) !void {
+        if (self.listener_registered) {
+            try control(self.epoll, linux.EPOLL.CTL_DEL, self.listener, 0, 0, &self.io.metrics);
+            self.listener_registered = false;
+        }
+        self.accept_resume_ms = now +| 250;
+    }
+
+    fn resumeAdmission(self: *Server, now: u64, comptime update: anytype) !void {
+        const status = update(self.epoll, linux.EPOLL.CTL_ADD, self.listener, linux.EPOLL.IN, 0, &self.io.metrics);
+        switch (status) {
+            .SUCCESS => self.listener_registered = true,
+            .NOSPC, .NOMEM => {
+                self.log.warning(.epoll_pressure, .{ .phase = .accept, .errno = status });
+                try self.pauseAdmission(now);
+            },
+            else => return error.EpollControlFailed,
+        }
+    }
+
     fn admit(self: *Server, now: u64) !void {
         for (0..64) |_| {
             self.io.metrics.add("accept4", 1);
@@ -252,10 +270,7 @@ pub const Server = struct {
                 if (err == error.TransientConnectionError) continue;
                 if (err != error.ResourcePressure) return err;
                 self.log.warning(.accept_pressure, .{ .phase = .accept });
-                try control(self.epoll, linux.EPOLL.CTL_DEL, self.listener, 0, 0, &self.io.metrics);
-                self.listener_registered = false;
-                self.accept_resume_ms = now + 250;
-                return;
+                return self.pauseAdmission(now);
             };
             self.counts.accepted +%= 1;
             if (self.pool.free == null or self.stages.free == null) {
@@ -288,13 +303,18 @@ pub const Server = struct {
             // Start immediately; already-arrived hello bytes need no extra turn.
             self.slots[index].conn.drive(&self.io, self.config, now, false, &self.counts);
             try self.reconcile(index);
+            if (!self.listener_registered) return;
         }
     }
 
     fn reconcile(self: *Server, index: u32) !void {
+        return self.reconcileWith(index, controlStatus);
+    }
+
+    fn reconcileWith(self: *Server, index: u32, comptime update: anytype) !void {
         const slot = &self.slots[index];
         if (slot.conn.state == .closed) {
-            self.drop(index);
+            self.drop(index, null);
             return;
         }
         if (slot.conn.stage == null) if (slot.staging) |staging| {
@@ -324,14 +344,24 @@ pub const Server = struct {
             } else if (!slot.registered[role] or slot.masks[role] != mask) {
                 if (metrics.enabled and interest.write and slot.masks[role] & linux.EPOLL.OUT == 0) self.io.metrics.add("write_interest", 1);
                 if (metrics.enabled and !interest.read and slot.masks[role] & linux.EPOLL.IN != 0) self.io.metrics.add("read_paused", 1);
-                try control(self.epoll, if (slot.registered[role]) linux.EPOLL.CTL_MOD else linux.EPOLL.CTL_ADD, fd, mask, self.pool.token(index, backend), &self.io.metrics);
+                const op: u32 = if (slot.registered[role]) linux.EPOLL.CTL_MOD else linux.EPOLL.CTL_ADD;
+                const status = update(self.epoll, op, fd, mask, self.pool.token(index, backend), &self.io.metrics);
+                if (status != .SUCCESS) {
+                    // ADD can run out of watches even when the fd budget is sufficient.
+                    // Preserve fatal errors for invalid registrations and failed MODs.
+                    if (op != linux.EPOLL.CTL_ADD or (status != .NOSPC and status != .NOMEM)) return error.EpollControlFailed;
+                    self.counts.rejected +%= 1;
+                    slot.conn.close(.epoll_pressure);
+                    self.drop(index, .{ .side = if (backend) .backend else .client, .errno = status });
+                    return self.pauseAdmission(self.now_ms);
+                }
                 slot.registered[role] = true;
             }
             slot.masks[role] = mask;
         }
     }
 
-    fn drop(self: *Server, index: u32) void {
+    fn drop(self: *Server, index: u32, watch_failure: ?WatchFailure) void {
         const slot = &self.slots[index];
         if (slot.conn.state != .closed) slot.conn.close(.stopping);
         var context: logging.Context = .{
@@ -340,6 +370,11 @@ pub const Server = struct {
             .errno = slot.conn.connect_errno,
         };
         var zero_write = false;
+        if (watch_failure) |failure| {
+            context.side = failure.side;
+            context.errno = failure.errno;
+            self.log.warning(.epoll_pressure, context);
+        }
         if (slot.conn.io_failure) |detail| {
             context.side = detail.side;
             context.operation = detail.operation;
@@ -414,6 +449,10 @@ pub const Server = struct {
 };
 
 fn control(epoll: i32, operation: u32, fd: i32, mask: u32, token: u64, diagnostic: *metrics.Metrics) !void {
+    if (controlStatus(epoll, operation, fd, mask, token, diagnostic) != .SUCCESS) return error.EpollControlFailed;
+}
+
+fn controlStatus(epoll: i32, operation: u32, fd: i32, mask: u32, token: u64, diagnostic: *metrics.Metrics) linux.E {
     switch (operation) {
         linux.EPOLL.CTL_ADD => diagnostic.add("epoll_add", 1),
         linux.EPOLL.CTL_MOD => diagnostic.add("epoll_mod", 1),
@@ -421,7 +460,7 @@ fn control(epoll: i32, operation: u32, fd: i32, mask: u32, token: u64, diagnosti
         else => unreachable,
     }
     var event: linux.epoll_event = .{ .events = mask, .data = .{ .u64 = token } };
-    if (linux.errno(linux.epoll_ctl(epoll, operation, fd, if (operation == linux.EPOLL.CTL_DEL) null else &event)) != .SUCCESS) return error.EpollControlFailed;
+    return linux.errno(linux.epoll_ctl(epoll, operation, fd, if (operation == linux.EPOLL.CTL_DEL) null else &event));
 }
 
 test "admission configures accepted TCP sockets and rejects setup failure before taking a slot" {
@@ -490,6 +529,73 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     var byte: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), clients.recv(second.fd, &byte).ok);
     if (metrics.enabled) try std.testing.expectEqual(@as(u64, 1), server.io.metrics.get("close"));
+}
+
+test "epoll watch exhaustion drops only the affected slot and retries listener registration" {
+    const Fault = struct {
+        fn update(_: i32, op: u32, _: i32, _: u32, token: u64, _: *metrics.Metrics) linux.E {
+            if (op != linux.EPOLL.CTL_ADD) return .INVAL;
+            return if (token == 0) .NOMEM else .NOSPC;
+        }
+    };
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
+        \\ "max_connections":2,"max_handshakes":2,"relay_buffer_bytes":4096}
+    );
+    defer config.deinit(std.testing.allocator);
+    config.listen.ip4.port = 0;
+    var log: logging.Logger = .{ .level = .warn };
+    var server = try Server.init(std.testing.allocator, &config, &log);
+    defer server.deinit();
+    var bound: linux.sockaddr.in = undefined;
+    var length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.getsockname(server.listener, @ptrCast(&bound), &length)));
+    var endpoint = config.listen;
+    endpoint.ip4.port = std.mem.bigToNative(u16, bound.port);
+    var clients: net.Io = .{};
+    var peers: [2]i32 = @splat(-1);
+    defer for (peers) |fd| net.close(fd);
+    var indices: [2]u32 = undefined;
+    for (&peers, &indices) |*peer, *index| {
+        index.* = server.pool.free.?;
+        peer.* = clients.startConnect(endpoint).ok.fd;
+        var ready = [_]linux.pollfd{.{ .fd = server.listener, .events = linux.POLL.IN }};
+        try std.testing.expectEqual(@as(usize, 1), linux.poll(&ready, 1, 1000));
+        try server.admit(0);
+    }
+    const survivor = server.pool.token(indices[0], false);
+    const index = indices[1];
+    const stale = server.pool.token(index, false);
+    const slot = &server.slots[index];
+    const client = slot.conn.client;
+    const staging = slot.staging;
+    try std.testing.expect(slot.registered[0]);
+    var pair: [2]i32 = undefined;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &pair)));
+    defer net.close(pair[1]);
+    slot.conn.backend = pair[0];
+    slot.conn.state = .relaying;
+    slot.conn.stage = null;
+    server.now_ms = 10;
+    try server.reconcileWith(index, Fault.update);
+    try std.testing.expectEqual(@as(?linux.E, .NOSPC), log.last_warning.?.context.errno);
+    try std.testing.expectEqual(.backend, log.last_warning.?.context.side.?);
+    try std.testing.expectEqual(.epoll_pressure, slot.conn.reason);
+    try std.testing.expect(server.pool.resolve(stale) == null);
+    try std.testing.expectEqual(indices[0], server.pool.resolve(survivor).?);
+    try std.testing.expectEqual(staging, server.stages.free);
+    try std.testing.expectEqual(@as(usize, 1), server.timers.len);
+    for ([_]i32{ client, pair[0] }) |fd| try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
+    try std.testing.expect(!server.listener_registered);
+    try std.testing.expectEqual(@as(u64, 260), server.accept_resume_ms);
+    try server.resumeAdmission(260, Fault.update);
+    try std.testing.expect(!server.listener_registered);
+    try std.testing.expectEqual(@as(u64, 510), server.accept_resume_ms);
+    try std.testing.expectEqual(@as(?linux.E, .NOMEM), log.last_warning.?.context.errno);
+    try server.resumeAdmission(510, controlStatus);
+    try std.testing.expect(server.listener_registered);
+    inline for (.{ "active", "rejected", "closed" }) |field| try std.testing.expectEqual(@as(u64, 1), @field(server.counts, field));
+    inline for (.{ "io_errors", "accept_errors", "connect_failures" }) |field| try std.testing.expectEqual(@as(u64, 0), @field(server.counts, field));
 }
 
 test "stop signals close the listener once and release every connection phase" {

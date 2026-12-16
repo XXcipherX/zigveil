@@ -445,6 +445,13 @@ pipe storage and four descriptors. Single-owner startup requires at least
 `2 × max_connections + 12` fds (`+ 8` with splice disabled); multiple owners use
 the aggregate requirements in [serving workers](#serving-workers).
 
+Linux also limits epoll watches per user. If adding a client or backend watch
+fails with ENOSPC or ENOMEM, the worker closes that connection, counts it as
+`rejected` and pauses admission for 250 ms. Other connections continue.
+Repeated listener registration failures under the same pressure retry at
+250 ms intervals. Look for `epoll_pressure` warnings and check
+`/proc/sys/fs/epoll/max_user_watches` for ENOSPC.
+
 The default ring size is 64 KiB. See the
 [dataplane choices](docs/DESIGN.md#dataplane-choices) for ownership and dispatch costs.
 Smaller rings reduce memory

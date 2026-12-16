@@ -144,6 +144,14 @@ EOPNOTSUPP follows the pending-network rule because the privately owned listener
 is always TCP/SOCK_STREAM. Permission failures can precede connection dequeue and
 are not retried on a permanently readable listener.
 
+During service, ENOSPC or ENOMEM on EPOLL_CTL_ADD for either socket closes
+only that slot through ordinary teardown, including any earlier registration.
+Count one rejection and one close, preserve the side and errno in the
+epoll_pressure warning and pause admission for 250 ms. End the current accept
+batch immediately. If re-adding the listener encounters the same pressure,
+schedule another pause without charging a connection. Initial setup, failed
+interest modifications and other registration errors still propagate.
+
 Config validation rejects exact listener/backend equality and same-port loopback
 destinations behind wildcard listeners (IPv4 127/8, IPv6 ::1), for routes and
 fallback alike. Mapped IPv4 backends are checked as IPv4, including unicast checks.
@@ -473,7 +481,7 @@ JSON periodic stats still observe changes in all original counters.
 
 Server records warning/error events only on admission failures and teardown. Fixed
 batches distinguish backend connect failure, connect/prefix expiry, the exhausted
-connection/handshake pool, accept resource pressure, socket setup, unsupported
+connection/handshake pool, accept and epoll pressure, socket setup, unsupported
 metadata and network I/O failure. One grouped line per severity is emitted at most
 once per second. Its counts cover all events, while `last:` describes only the most
 recent event's phase/endpoint/errno. There are no per-backend maps or growing queues.

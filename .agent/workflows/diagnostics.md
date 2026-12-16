@@ -50,7 +50,7 @@ restart. The selected IPv4 (otherwise IPv6) still undergoes self-target checks.
 | `routed` / `fallback_routed` | All selected endpoints / fallback subset; selection precedes connect |
 | `invalid_client_hello` | Framing/name/inspection failure or partial EOF, including successfully forwarded fallback input |
 | `connect_failures` | Selected target IP, routing/firewall and backend listener |
-| `rejected` | Connection/staging capacity, socket setup/resources or unsupported PROXY socket metadata |
+| `rejected` | Connection/staging capacity, socket setup, epoll watch pressure or unsupported PROXY socket metadata |
 | `accept_errors` | Pending connection errors or fd/memory pressure; only resource pressure backs off |
 | `timeouts` | Absolute hello/connect/prefix or established idle deadline |
 | `io_errors` | Aggregate fatal socket outcomes; inspect side/operation and cause below |
@@ -85,6 +85,8 @@ whether these outcomes are expected; the snapshot cannot reconstruct old runs.
 
 `FatalListenerError` exits the process instead of repeatedly resuming an invalid
 or policy-denied listener. Check stderr and listener ownership/OS policy.
+For `epoll_pressure`, check the per-user epoll watch limit on ENOSPC and memory
+pressure on ENOMEM. Listener retries have phase accept and no socket side.
 
 Check `/proc/$PID/fd`, `/proc/$PID/status` and OS TCP memory alongside counters.
 Reserved buffer bytes, RSS and kernel socket memory measure different resources.

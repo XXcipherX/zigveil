@@ -62,7 +62,7 @@ pub const Context = struct {
     side: ?outcome.Side = null,
     operation: ?outcome.Operation = null,
 };
-pub const Warning = enum { connect_failures, connect_timeouts, prefix_timeouts, connection_capacity, handshake_capacity, accept_pressure, socket_setup, metadata_failed, network_failures };
+pub const Warning = enum { connect_failures, connect_timeouts, prefix_timeouts, connection_capacity, handshake_capacity, accept_pressure, epoll_pressure, socket_setup, metadata_failed, network_failures };
 const Warnings = struct {
     connect_failures: u64 = 0,
     connect_timeouts: u64 = 0,
@@ -70,6 +70,7 @@ const Warnings = struct {
     connection_capacity: u64 = 0,
     handshake_capacity: u64 = 0,
     accept_pressure: u64 = 0,
+    epoll_pressure: u64 = 0,
     socket_setup: u64 = 0,
     metadata_failed: u64 = 0,
     network_failures: u64 = 0,
