@@ -601,11 +601,14 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
 test "stop signals close the listener once and release every connection phase" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[{"sni":"example.com","backend":"127.0.0.1:9444"}],
-        \\ "max_connections":4,"max_handshakes":4,"relay_buffer_bytes":4096,"stats_interval_ms":0}
+        \\ "max_connections":4,"max_handshakes":4,"stats_interval_ms":0}
     );
     defer config.deinit(std.testing.allocator);
     // The fixture binds an ephemeral port without changing public config validation.
     config.listen.ip4.port = 0;
+    // Linux rounds F_SETPIPE_SZ up to at least one system page.
+    const ring_bytes: usize = @max(4096, std.heap.pageSize());
+    config.raw.value.relay_buffer_bytes = @intCast(ring_bytes);
     var log: logging.Logger = .{ .level = .none };
     var server = try Server.init(std.testing.allocator, &config, &log);
     var live = true;
@@ -624,10 +627,11 @@ test "stop signals close the listener once and release every connection phase" {
         peers[at * 2] = pair[1];
         const index = server.pool.acquire().?;
         const staging = server.stages.acquire().?;
-        const start = at * 8192;
+        const start = at * 2 * ring_bytes;
+        const rings = server.relay_slab[start..][0 .. 2 * ring_bytes];
         const slot = &server.slots[index];
         slot.* = .{
-            .conn = Connection.init(pair[0], server.stage_slab[at * 65536 ..][0..65536], server.relay_slab[start..][0..4096], server.relay_slab[start + 4096 ..][0..4096], 0),
+            .conn = Connection.init(pair[0], server.stage_slab[at * 65536 ..][0..65536], rings[0..ring_bytes], rings[ring_bytes..], 0),
             .staging = staging,
         };
         server.counts.accepted += 1;
@@ -654,7 +658,7 @@ test "stop signals close the listener once and release every connection phase" {
     }
     var pipe_fds: [4]i32 = @splat(-1);
     if (relay_pipe.enabled) {
-        const pipes = server.io.openRelayPipes(4096) orelse return error.TestExpectedSharedPipes;
+        const pipes = server.io.openRelayPipes(ring_bytes) orelse return error.TestExpectedSharedPipes;
         for (pipes, 0..) |pipe, at| @memcpy(pipe_fds[at * 2 ..][0..2], &pipe.fds);
     }
     // Also cover a listener disarmed by accept backoff; integration covers the

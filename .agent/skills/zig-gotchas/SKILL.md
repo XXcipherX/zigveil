@@ -129,6 +129,12 @@ remain after DEL/close, so the token generation check is mandatory.
 
 ## Testing traps
 
+Linux rounds F_SETPIPE_SZ up to at least one system page. Size real pipe
+fixtures and their matching rings using std.heap.pageSize() when the test
+requires exact capacity. Type the result of @max as usize before doubling it.
+A comptime-known 4096 can produce u13, which cannot hold 8192. Preserve the
+production fallback for size mismatches.
+
 Never return a Rig/fixture by value after wiring slices into its own arrays.
 Initialize it in place. Fakes must return actual partial counts and typed EAGAIN,
 not silently complete writes. A test must detect lost/duplicated bytes, FIN ordering,
