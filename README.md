@@ -113,6 +113,8 @@ is still tried. Each lookup uses one resolver configuration snapshot.
 `attempts:0` in `/etc/resolv.conf` fails DNS-dependent startup with
 `InvalidDnsAttempts`. Hosts-file and localhost matches do not need DNS settings.
 Each queried name has an absolute DNS deadline based on the resolver timeout.
+An immediate send failure for one nameserver still allows queries to the
+remaining compatible nameservers within that attempt.
 Retry deadlines stay within that limit; malformed packets and duplicate replies
 cannot extend it. Expiry fails with `NameServerFailure` before listening.
 

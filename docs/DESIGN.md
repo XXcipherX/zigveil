@@ -174,6 +174,9 @@ valid search/ndots behavior and the final bare-name lookup are preserved.
 Reject zero DNS attempts before transport setup or retry-time division; this is a
 normal startup error, including `--check`. Hosts/localhost resolution bypasses it.
 Each queried name has a boot-clock deadline from the resolver timeout setting.
+Send the outstanding A and AAAA queries to all compatible nameservers. Advance
+by the completed datagram count on short sends. On an individual send error
+skip that datagram and continue the batch within the same retry deadline.
 Clamp each retry deadline to that overall deadline and check the clock before
 every receive batch: ready datagrams can complete an I/O operation even after its
 timeout expires. Process the returned messages before handling the batch error

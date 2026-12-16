@@ -155,16 +155,28 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
         for (queries, answers) |request, answer| {
             if (answer.len != 0) continue;
             for (nameservers) |*ns| {
+                if (!any_ip6 and ns.* == .ip6) continue;
                 outgoing[count] = .{ .address = ns, .data_ptr = request.ptr, .data_len = request.len };
                 count += 1;
             }
         }
-        const send_err, _ = socket.sendManyTimeout(io, outgoing[0..count], .{}, timeout);
-        if (send_err) |err| switch (err) {
-            error.Canceled => return err,
-            error.Timeout => continue :send,
-            else => {},
-        };
+        if (count == 0) return error.NameServerFailure;
+        var next: usize = 0;
+        while (next < count) {
+            if (clock.now(io).nanoseconds >= attempt_deadline.nanoseconds) continue :send;
+            const send_err, const sent = socket.sendManyTimeout(io, outgoing[next..count], .{}, timeout);
+            next += sent;
+            // A short success leaves the next message pending. On a send error
+            // skip just the failed datagram so later resolvers still get queries.
+            if (send_err) |err| switch (err) {
+                error.Canceled => return err,
+                error.Timeout => continue :send,
+                else => next += 1,
+            } else if (sent == 0) {
+                // Bound an unexpected zero-progress completion as one failed send.
+                next += 1;
+            }
+        }
         // A ready socket can complete a receive even with an expired I/O timeout.
         // Bound the drain explicitly so discarded replies cannot postpone retries.
         while (clock.now(io).nanoseconds < attempt_deadline.nanoseconds) {
@@ -247,15 +259,16 @@ test "search candidates stay inside DNS and storage limits" {
     try std.testing.expectEqualSlices(u8, &.{ 0, 1, 0, 1 }, encoded[encoded.len - 4 ..]);
 }
 
-test "ready discarded DNS replies cannot extend lookup or retry deadlines" {
+test "DNS batches preserve unsent queries and enforce absolute retry deadlines" {
     const ReadyDns = struct {
         const Self = @This();
-        const Reply = enum { wrong_id, duplicate_a };
+        const Reply = enum { wrong_id, duplicate_a, partial_send };
 
         reply: Reply,
         time_ns: i96 = 0,
         receives: usize = 0,
         sends: usize = 0,
+        backup_queries: usize = 0,
         closed: usize = 0,
         latest_timeout_ns: i96 = 0,
 
@@ -292,6 +305,17 @@ test "ready discarded DNS replies cannot extend lookup or retry deadlines" {
             const result: Io.Operation.Result = switch (storage.submission.operation) {
                 .net_send => |send| sent: {
                     self.sends += 1;
+                    if (self.reply == .partial_send) {
+                        if (self.sends > 4) return error.Canceled;
+                        const message = send.messages[0];
+                        if (message.address.ip4.port == 54) break :sent .{ .net_send = .{ error.NetworkUnreachable, 0 } };
+                        // Only the first datagram reached the backup. Its next
+                        // successful send must be AAAA, without repeating A.
+                        const kind = message.data_ptr[message.data_len - 3];
+                        if (kind != (if (self.backup_queries == 0) @as(u8, 1) else 28)) return error.Canceled;
+                        self.backup_queries += 1;
+                        break :sent .{ .net_send = .{ null, 1 } };
+                    }
                     break :sent .{ .net_send = .{ null, send.messages.len } };
                 },
                 .net_receive => |receive| received: {
@@ -299,12 +323,16 @@ test "ready discarded DNS replies cannot extend lookup or retry deadlines" {
                     // This cap makes a missing deadline fail without hanging CI.
                     if (self.receives == 16) return error.Canceled;
                     self.receives += 1;
-                    self.time_ns += 600 * std.time.ns_per_ms;
+                    self.time_ns += if (self.reply == .partial_send) @as(i96, std.time.ns_per_ms) else 600 * std.time.ns_per_ms;
                     const data = receive.data_buffer[0..12];
                     @memset(data, 0);
                     data[2] = 0x80;
                     // Io.failing supplies zero random bytes, so the A ID is zero.
                     if (self.reply == .wrong_id) @memset(data[0..2], 0xff);
+                    if (self.reply == .partial_send) {
+                        if (self.receives > self.backup_queries) return error.Canceled;
+                        data[1] = @intCast(self.receives - 1);
+                    }
                     receive.message_buffer[0].from = .{ .ip4 = .loopback(53) };
                     receive.message_buffer[0].data = data;
                     break :received .{ .net_receive = .{ null, 1 } };
@@ -317,7 +345,7 @@ test "ready discarded DNS replies cannot extend lookup or retry deadlines" {
         }
     };
 
-    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a }) |reply| {
+    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a, .partial_send }) |reply| {
         for ([_]u32{ 1, 2 }) |attempts| {
             var fake: ReadyDns = .{ .reply = reply };
             const io: Io = .{ .userdata = &fake, .vtable = &ReadyDns.vtable };
@@ -333,6 +361,17 @@ test "ready discarded DNS replies cannot extend lookup or retry deadlines" {
             rc.nameservers_buffer[0] = .{ .ip4 = .loopback(53) };
             var result_storage: [1]net.IpAddress = undefined;
             var results: Results = .init(&result_storage);
+            if (reply == .partial_send) {
+                rc.nameservers_len = 2;
+                rc.nameservers_buffer[0] = .{ .ip4 = .loopback(54) };
+                rc.nameservers_buffer[1] = .{ .ip4 = .loopback(53) };
+                // Both NODATA replies arrived from the backup within attempt one.
+                try std.testing.expectError(error.NoAddressReturned, lookupDns("backend.example.test", io, &rc, &results, 443));
+                try std.testing.expectEqual(@as(usize, 4), fake.sends);
+                try std.testing.expectEqual(@as(usize, 2), fake.backup_queries);
+                try std.testing.expectEqual(@as(usize, 1), fake.closed);
+                continue;
+            }
             try std.testing.expectError(error.NameServerFailure, lookupDns("backend.example.test", io, &rc, &results, 443));
             try std.testing.expectEqual(@as(usize, 2), fake.receives);
             try std.testing.expectEqual(@as(usize, attempts), fake.sends);
