@@ -127,6 +127,8 @@ AB/BA ordering for two variants and one direct control per workload and repetiti
 when selected. Reverse only the ring sweep. Check separate
 generator/origin CPU, measurement-window skew, repeated paired deltas, tail latency
 under bulk load, exact payload validation and post-drain fd ownership.
+For loaded-latency report the paired p99 and goodput verdicts independently,
+including an inconclusive or missing interval for either metric.
 Bracket each proxy byte-counter capture with CPU samples, including tick uncertainty
 when schedstat is missing. Normalize the upper CPU bound only if the aggregate
 bound width is at most 1%; retain wider ranges as raw data and leave CPU/Gbit null.

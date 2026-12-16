@@ -118,6 +118,22 @@ class Laboratory(unittest.TestCase):
         self.assertIsNone(ci.paired([1, None], [2, 3]))
         self.assertIsNone(ci.spread([1, None]))
 
+    def test_loaded_latency_reports_tail_and_goodput_independently(self):
+        comparisons = {}
+        group = dict(mode="loaded-latency", variant="candidate", passed=3, requested=3, vs_baseline=comparisons)
+        higher = ci.paired([10.] * 3, [12.] * 3)
+        lower = ci.paired([10.] * 3, [8.] * 3)
+        comparisons["echo_goodput_gbit_s"] = higher
+        self.assertEqual("p99 insufficient pairs / goodput gain", ci.decision(group))
+        comparisons["latency_us_p99"] = higher
+        self.assertEqual("p99 regression / goodput gain", ci.decision(group))
+        comparisons.update(latency_us_p99=lower, echo_goodput_gbit_s=lower)
+        self.assertEqual("p99 gain / goodput regression", ci.decision(group))
+        comparisons["latency_us_p99"] = dict(bootstrap_95_percent=[-1., 1.])
+        self.assertEqual("p99 no resolved change / goodput regression", ci.decision(group))
+        self.assertEqual("control", ci.decision(dict(group, variant="direct")))
+        self.assertEqual("incomplete / failed", ci.decision(dict(group, passed=2)))
+
     def test_exact_perf_counts_and_unavailable_events_are_distinct(self):
         counts, missing = profiling.parse_stat("123;;cycles;1;100\n<not supported>;;instructions;0;0\n0;;syscalls:sys_enter_close;1;100\n")
         self.assertEqual(123, counts["cycles"])

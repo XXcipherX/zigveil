@@ -584,16 +584,25 @@ def decision(group):
         return "incomplete / failed"
     if group["variant"] != "candidate":
         return "diagnostic" if group["variant"] == "metrics" else "control"
+    if group["mode"] == "loaded-latency":
+        latency = metric_decision(group, "latency_us_p99")
+        throughput = metric_decision(group, "echo_goodput_gbit_s")
+        return f"p99 {latency} / goodput {throughput}"
     key = "connections_per_second" if group["mode"] == "churn" else "latency_us_p99" if group["mode"] == "latency" else "echo_goodput_gbit_s"
+    result = metric_decision(group, key)
+    return f"{result} in {key}" if result in ("gain", "regression") else result
+
+
+def metric_decision(group, key):
     comparison = group["vs_baseline"].get(key)
     bounds = comparison["bootstrap_95_percent"] if comparison else None
     if not bounds:
         return "insufficient pairs"
     lower_is_better = key == "latency_us_p99"
     if bounds[0] > 0:
-        return f"{'regression' if lower_is_better else 'gain'} in {key}"
+        return "regression" if lower_is_better else "gain"
     if bounds[1] < 0:
-        return f"{'gain' if lower_is_better else 'regression'} in {key}"
+        return "gain" if lower_is_better else "regression"
     return "no resolved change"
 
 

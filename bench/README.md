@@ -134,6 +134,9 @@ changes and bootstrap 95% intervals for throughput, CPU/Gbit, cycles/byte,
 instructions/byte, syscalls/GiB, latency and RSS. Metrics-vs-ordinary comparisons
 show the observer effect. JSON retains min/max, MAD, all pairs, actor resources,
 configuration and environment. Incomplete groups have no median or speed claim.
+For `loaded-latency`, the decision reports p99 RTT and echo goodput separately.
+Lower p99 and higher goodput are improvements. Each requires its own paired
+interval against a baseline. Compare latency at similar load.
 An interval excluding zero describes these pairs, not another host.
 
 ## CPU and profiling
