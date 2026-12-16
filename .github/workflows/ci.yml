@@ -171,6 +171,21 @@ jobs:
           ulimit -n 32768
           timeout 120s python3 test/bench_harness.py --binary zig-out/bin/zigveil --native-binary zig-out/bin/zigveil-bench
           python3 test/bench_lab.py --binary zig-out/bin/zigveil --normal-binary "$RUNNER_TEMP/zigveil-normal" --native-binary zig-out/bin/zigveil-bench
+      - name: Smoke-test paired production CPU profiles
+        if: ${{ success() && matrix.cpu == 'x86_64_v3' }}
+        env:
+          BENCH_BUILD_MODE: fast
+          BENCH_BASELINE_BUILD_MODE: fast
+          BENCH_CPU: x86_64_v3
+          BENCH_BASELINE_CPU: baseline
+          BENCH_BASELINE_SHA: ${{ github.sha }}
+          BENCH_ZIG_VERSION: ${{ env.ZIG_VERSION }}
+          BENCH_BASELINE_ZIG_VERSION: ${{ env.ZIG_VERSION }}
+        run: |
+          zig build -Doptimize=fast -Dcpu=baseline -Dbench_tools=true --prefix "$RUNNER_TEMP/paired-control"
+          python3 bench/ci.py --binary "$RUNNER_TEMP/zigveil-normal" --baseline "$RUNNER_TEMP/paired-control/bin/zigveil" \
+            --native-binary "$RUNNER_TEMP/paired-control/bin/zigveil-bench" --duration 1 --repeats 2 --workloads bulk:32,latency:1 \
+            --options '{"compare":"amd64-v3","warmup":0.05}' --require-workloads --output "$RUNNER_TEMP/profile-checks"
       - name: Buffered build control
         if: ${{ !cancelled() && steps.zig.outcome == 'success' }}
         run: |

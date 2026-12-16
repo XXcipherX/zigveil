@@ -32,6 +32,68 @@ def counter_boundaries(cpu_values, times):
 
 
 class Laboratory(unittest.TestCase):
+    def test_cpu_includes_controller_and_workers_or_falls_back_as_a_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "123"
+            (root / "task").mkdir(parents=True)
+            (root / "schedstat").write_text("1 0 1")
+            for tid, ns in ((123, 1), (124, 101), (125, 202)):
+                task = root / "task" / str(tid)
+                task.mkdir()
+                (task / "schedstat").write_text(f"{ns} 2 3")
+                (task / "sched").write_text("se.nr_migrations : 1")
+                (task / "status").write_text("voluntary_ctxt_switches: 2\nnonvoluntary_ctxt_switches: 3\n")
+            status = {"Threads": 3}
+            total = ci.collect.task_counters(root, status)
+            self.assertEqual(304, total["runtime_ns"])
+            self.assertEqual((6, 9, 3), (total["runqueue_ns"], total["timeslices"], total["cpu_migrations"]))
+            self.assertEqual((6, 9), (total["voluntary_switches"], total["involuntary_switches"]))
+            (root / "task/125/schedstat").unlink()
+            partial = ci.collect.task_counters(root, status)
+            self.assertIsNone(partial["runtime_ns"])
+            self.assertIsNone(partial["task_runtime_ns"])
+            self.assertFalse(ci.collect.use_schedstat([total, partial]))
+            self.assertFalse(ci.collect.use_schedstat([total, dict(total, tids=["123", "124", "126"])]))
+
+    def test_worker_topology_uses_fixed_peers_and_exact_idle_fd_sets(self):
+        args = SimpleNamespace(available_cpus=list(range(8)), baseline_processes=1, processes=1,
+                               topology_processes=1, topology_workers=4, generator_workers=1,
+                               worker_counts={"workers-1": 1, "workers-2": 2, "workers-4": 4})
+        for name, mask in zip(args.worker_counts, (0, [0, 1], [0, 1, 2, 3])):
+            processes, workers, mapping, _ = ci.placement(args, "loaded-latency", 100, name)
+            self.assertEqual((1, args.worker_counts[name]), (processes, workers))
+            self.assertEqual(dict(proxy0=mask, origin=4, generator=5, probe=6), mapping)
+        self.assertEqual([6, 10], ci.idle_fds(1, True))
+        self.assertEqual([11, 15, 19], ci.idle_fds(2, True))
+        self.assertEqual([17], ci.idle_fds(4, False))
+        self.assertEqual([17, 21, 25, 29, 33], ci.idle_fds(4, True))
+
+    def test_cpu_pair_guards_every_allowed_cpu_and_config(self):
+        flags = "cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx avx2 bmi1 bmi2 f16c fma movbe xsave abm"
+        info = f"processor: 0\nflags: {flags}\n\nprocessor: 2\nflags: {flags}"
+        args = SimpleNamespace(topology_processes=1, baseline="base", build_cpu="x86_64_v3",
+                               metrics_binary=None, profiling="basic", relay_splice=True,
+                               binaries={"baseline": "base", "candidate": "v3"})
+        with patch.object(ci.platform, "machine", return_value="x86_64"), patch.object(
+                ci.os, "sched_getaffinity", return_value={0, 2}), patch.dict(os.environ, {
+                    "BENCH_BASELINE_CPU": "baseline", "GITHUB_SHA": "same", "BENCH_BASELINE_SHA": "same",
+                    "BENCH_BUILD_MODE": "fast", "BENCH_BASELINE_BUILD_MODE": "fast",
+                    "BENCH_ZIG_VERSION": "0.17.1", "BENCH_BASELINE_ZIG_VERSION": "0.17.1"}):
+            with patch.object(ci, "read_optional", return_value=info.replace("avx2", "", 1)):
+                with self.assertRaisesRegex(ValueError, "CPU 0"):
+                    ci.require_v3()
+            with patch.object(ci, "read_optional", return_value=info):
+                ci.configure_comparison(args, {"compare": "amd64-v3", "workers": 2})
+                self.assertEqual(["baseline", "candidate"], args.variants)
+                self.assertEqual({"baseline": 2, "candidate": 2}, args.worker_counts)
+                with self.assertRaises(ValueError):
+                    ci.configure_comparison(args, {"compare": "amd64-v3", "baseline_ring": 4096})
+                with patch.dict(os.environ, {"BENCH_BASELINE_SHA": "different"}), self.assertRaises(ValueError):
+                    ci.configure_comparison(args, {"compare": "amd64-v3"})
+        args.topology_processes = 2
+        with self.assertRaises(ValueError):
+            ci.configure_comparison(args, {"workers": 2})
+
     def test_forwarded_cpu_uses_bracket_bounds_and_suppresses_uncertain_ratios(self):
         before, after = counter_boundaries([100_000_000, 102_000_000, 1_102_000_000, 1_104_000_000],
                                            [1_000_000_000, 1_003_000_000, 2_005_000_000, 2_008_000_000])
@@ -280,6 +342,41 @@ class Laboratory(unittest.TestCase):
             for record in records.values():
                 self.assertTrue(record["passed"], record)
                 self.assertTrue(all(s["stats"]["active"] == 0 and s["proc"]["fds"] in s["allowed_idle_fds"] for s in record["after_drain"]))
+
+    def test_worker_sweep_uses_one_real_process_and_all_serving_threads(self):
+        if NORMAL is None or NATIVE is None or len(os.sched_getaffinity(0)) < 4:
+            self.skipTest("supply normal and native binaries on four logical CPUs")
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, ci.__file__, "--binary", NORMAL, "--native-binary", NATIVE,
+                                     "--duration", "1", "--repeats", "1", "--workloads", "bulk:32",
+                                     "--require-workloads", "--options", '{"compare":"workers","warmup":0.05}',
+                                     "--output", directory], capture_output=True, text=True, timeout=45)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            records = [json.loads(p.read_text()) for p in Path(directory).glob("*/record.json")]
+            self.assertCountEqual([1, 2, 4], [r["workers_per_process"] for r in records])
+            summary = {g["variant"]: g for g in json.loads((Path(directory) / "summary.json").read_text())}
+            for record in records:
+                n = record["workers_per_process"]
+                group = summary[record["variant"]]
+                self.assertEqual(1, record["process_count"])
+                self.assertEqual(1, group["passed"])
+                self.assertEqual(0, record["after_drain"][0]["stats"]["active"])
+                cpu = record["cpu"]["proxy0"]
+                self.assertEqual(n + int(n > 1), cpu["threads"])
+                self.assertGreater(cpu["cpu_seconds"], 0)
+                if cpu["cpu_source"] == "schedstat":
+                    self.assertEqual(cpu["threads"], len(cpu["task_cpu_seconds"]))
+                    self.assertAlmostEqual(cpu["cpu_seconds"], sum(cpu["task_cpu_seconds"].values()))
+                if n > 1:
+                    self.assertEqual(n, len(record["affinity"]["proxy0"]))
+                    self.assertEqual(n, len(record["worker_stats_window"]))
+                    self.assertEqual(record["forwarded_bytes_window"],
+                                     sum(w["up"] + w["down"] for w in record["worker_stats_window"]))
+                    self.assertEqual(1, group["vs_baseline"]["echo_goodput_gbit_s"]["pairs"])
+                    if record["shared_proxy_cpus"]:
+                        self.assertIsNone(group["scaling_efficiency"])
+                    else:
+                        self.assertEqual(n, group["scaling_efficiency"]["workers_ratio"])
 
     def test_normal_baseline_reclaims_shared_fds_without_diagnostic_snapshot(self):
         if NORMAL is None or NATIVE is None:

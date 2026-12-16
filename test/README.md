@@ -183,6 +183,9 @@ The optional `-Ddataplane_metrics=true` build has separate engine and real-socke
 coverage. `test/bench_lab.py` checks paired statistics, coordinated measurement
 windows, native/Python interoperability, two generators, exact bulk echo,
 under-load probes, ordinary baseline comparisons without diagnostics, and child/fd
-cleanup. CI checks the shared splice default and
+cleanup. The worker sweep verifies one process with 1/2/4 serving workers on
+runners with four logical CPUs. It checks aggregate and per-worker traffic, CPU
+accounting and idle fd ownership. The v3 job exercises both production profiles
+in a short AB/BA smoke run. CI checks the shared splice default and
 the `-Drelay_splice=false` buffered control. Diagnostic counters compile out of
 ordinary builds and keep the production stats schema intact.

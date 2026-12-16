@@ -30,7 +30,7 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def wait_for_listener(process, port):
+def wait_for_listener(process, port, workers=1):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -43,10 +43,13 @@ def wait_for_listener(process, port):
                 continue
             if target.startswith("socket:["):
                 inodes.add(target[8:-1])
+        listeners = set()
         for line in Path(f"/proc/{process.pid}/net/tcp").read_text().splitlines()[1:]:
             fields = line.split()
             if fields[3] == "0A" and int(fields[1].split(":")[1], 16) == port and fields[9] in inodes:
-                return
+                listeners.add(fields[9])
+        if len(listeners) == workers:
+            return
         time.sleep(.02)
     raise RuntimeError(f"PID {process.pid} did not listen")
 
@@ -86,7 +89,13 @@ def delta(before, after):
             for k in after if k != "event"}
 
 
-def proxy_snapshot(process, path, metrics, *, sample_cpu=False):
+def idle_fds(workers, splice):
+    # stdio, signalfd, shared reply eventfd, then listener/epoll/command per owner.
+    base = 6 if workers == 1 else 5 + 3 * workers
+    return [base + 4 * pairs for pairs in range((workers if splice else 0) + 1)]
+
+
+def proxy_snapshot(process, path, metrics, workers=1, *, sample_cpu=False):
     offset = path.stat().st_size
     cpu_before = collect.snapshot(process.pid) if sample_cpu else None
     requested_ns = time.monotonic_ns()
@@ -94,6 +103,7 @@ def proxy_snapshot(process, path, metrics, *, sample_cpu=False):
     deadline = time.monotonic() + 5
     result = {}
     while time.monotonic() < deadline:
+        owners = {}
         with path.open() as log:
             log.seek(offset)
             for line in log:
@@ -103,10 +113,24 @@ def proxy_snapshot(process, path, metrics, *, sample_cpu=False):
                     continue
                 if value.get("event") in ("stats", "dataplane"):
                     result[value["event"]] = value
-        if "stats" in result and (not metrics or "dataplane" in result):
+                elif value.get("event") == "worker_stats":
+                    fields = {k: int(v) for k, v in (part.split("=") for part in value["message"].split())}
+                    owners[fields.pop("worker")] = fields
+        if "stats" in result and (not metrics or "dataplane" in result) and (workers == 1 or len(owners) == workers):
             result.update(requested_ns=requested_ns, sampled_ns=time.monotonic_ns())
             if sample_cpu:
                 result.update(cpu_before=cpu_before, cpu_after=collect.snapshot(process.pid))
+                expected = workers + int(workers > 1)
+                if any(result[key]["threads"] != expected for key in ("cpu_before", "cpu_after")):
+                    raise RuntimeError("unexpected number of proxy threads")
+            if workers > 1:
+                if set(owners) != set(range(workers)):
+                    raise RuntimeError("incorrect worker identities")
+                for key, total in (("up", "bytes_client_to_backend"), ("down", "bytes_backend_to_client"),
+                                   ("active", "active"), ("accepted", "accepted"), ("closed", "closed")):
+                    if sum(owner[key] for owner in owners.values()) != result["stats"][total]:
+                        raise RuntimeError(f"worker {key} totals do not match process snapshot")
+                result["workers"] = [owners[i] for i in range(workers)]
             return result
         if process.poll() is not None:
             raise RuntimeError("proxy exited while collecting diagnostics")
@@ -124,8 +148,8 @@ def wait_event(control, reader, event, seconds, actors=None, peaks=None):
         ready, _, _ = select.select([control], [], [], min(.1, max(0, deadline - time.monotonic())))
         if actors:
             for name, process in actors.items():
-                sample = collect.snapshot(process.pid)
-                peaks[name] = max(peaks.get(name, 0), sample["rss_bytes"])
+                status = collect.read_status(Path(f"/proc/{process.pid}"))
+                peaks[name] = max(peaks.get(name, 0), int(status["VmRSS"].split()[0]) * 1024)
         if ready:
             line = reader.readline()
             if not line:
@@ -139,7 +163,8 @@ def wait_event(control, reader, event, seconds, actors=None, peaks=None):
 
 def spawn(command, cpu, **kwargs):
     # A single-threaded coordinator changes only the new Linux child's affinity.
-    return subprocess.Popen(command, preexec_fn=lambda: os.sched_setaffinity(0, {cpu}), **kwargs)
+    affinity = set(cpu) if isinstance(cpu, list) else {cpu}
+    return subprocess.Popen(command, preexec_fn=lambda: os.sched_setaffinity(0, affinity), **kwargs)
 
 
 class Workload:
@@ -206,6 +231,8 @@ def metric(record, key):
     forwarded = record.get("forwarded_bytes_window", 0)
     if key == "cpu_gbit":
         return record.get("cpu_forwarded_window", {}).get("cpu_seconds_per_forwarded_gbit")
+    if key == "cpu_cores":
+        return sum(p["cpu_percent_one_core"] for p in proxy) / 100 if proxy else None
     if key == "rss":
         return sum(p["rss_bytes"] for p in proxy) if proxy else None
     if key in ("cycles_byte", "instructions_byte"):
@@ -263,40 +290,58 @@ def derived_metrics(metrics, forwarded):
                 drive_per_event=ratio("drive_calls", "connection_events"), no_progress_fraction=ratio("drive_no_progress", "drive_calls"))
 
 
+def placement(args, mode, count, variant):
+    cpus = args.available_cpus
+    processes = 0 if variant == "direct" else args.baseline_processes if variant == "baseline" else args.processes
+    workers = args.worker_counts.get(variant, 1)
+    mapping = {f"proxy{i}": cpus[:workers] if workers > 1 else cpus[i] for i in range(processes)}
+    generators = min(args.generator_workers, count) if mode in ("bulk", "loaded-latency") else 1
+    probe = mode == "loaded-latency"
+    # Keep peers fixed across the sweep. Four-vCPU jobs can exercise four
+    # workers, but overlapping actors must not produce an efficiency claim.
+    offset = args.topology_processes
+    if args.topology_workers > 1:
+        offset = min(args.topology_workers, max(1, len(cpus) - 1 - generators - int(probe)))
+    mapping["origin"] = cpus[offset % len(cpus)]
+    names = ["generator"] if generators == 1 else [f"generator{i}" for i in range(generators)]
+    for i, name in enumerate(names):
+        mapping[name] = cpus[(offset + 1 + i) % len(cpus)]
+    if probe:
+        index = offset + 1 + generators
+        mapping["probe"] = cpus[index] if index < len(cpus) else mapping["origin"]
+    return processes, workers, mapping, names
+
+
 def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False):
     stem = f"{mode}-{count}-{variant}-{ring}-p{args.processes}-{repeat}" + ("-record" if diagnostic else "")
     directory = args.output / stem
     directory.mkdir()
-    cpus = args.available_cpus
-    proxy_count = 0 if variant == "direct" else args.baseline_processes if variant == "baseline" else args.processes
-    mapping = {f"proxy{i}": cpus[i % len(cpus)] for i in range(proxy_count)}
-    # Direct control keeps generator/origin on the same CPUs as proxy trials.
-    mapping["origin"] = cpus[args.topology_processes % len(cpus)]
+    proxy_count, workers, mapping, names = placement(args, mode, count, variant)
+    worker_count = len(names)
     isolated_probe = mode == "loaded-latency"
-    worker_count = min(args.generator_workers, count) if mode in ("bulk", "loaded-latency") else 1
-    names = ["generator"] if worker_count == 1 else [f"generator{i}" for i in range(worker_count)]
-    for i, name in enumerate(names):
-        mapping[name] = cpus[(args.topology_processes + 1 + i) % len(cpus)]
-    if isolated_probe:
-        unused = [cpu for cpu in cpus if cpu not in mapping.values() and cpu not in cpus[:args.topology_processes]]
-        mapping["probe"] = unused[0] if unused else mapping["origin"]
     origin = probe = None
     proxies, files, actors = [], [], {}
     clients, generators = [], []
     perf = None
     record = dict(mode=mode, concurrency=count, variant=variant, ring=ring, repeat=repeat,
-                  process_count=proxy_count, affinity=mapping, diagnostic_record=diagnostic, passed=False)
+                  process_count=proxy_count, workers_per_process=workers if proxy_count else 0,
+                  build_cpu=args.baseline_cpu if variant == "baseline" else args.build_cpu if proxy_count else None,
+                  affinity=mapping, diagnostic_record=diagnostic, passed=False)
     record["socket_pressure_before"] = socket_pressure()
-    record["probe_has_distinct_cpu"] = isolated_probe and mapping["probe"] not in [cpu for name, cpu in mapping.items() if name != "probe"]
+    assigned = [(name, cpu) for name, mask in mapping.items() for cpu in (mask if isinstance(mask, list) else [mask])]
+    record["probe_has_distinct_cpu"] = isolated_probe and all(
+        cpu != mapping["probe"] for name, cpu in assigned if name != "probe")
+    proxy_cpus = {cpu for name, cpu in assigned if name.startswith("proxy")}
+    record["shared_proxy_cpus"] = sorted(proxy_cpus.intersection(cpu for name, cpu in assigned if not name.startswith("proxy")))
     core_groups = {}
-    for name, cpu in mapping.items():
+    for name, cpu in assigned:
         topology = args.cpu_topology[str(cpu)]
         if topology["physical_package_id"] is None or topology["core_id"] is None:
             core_groups = None
             break
         core = topology["physical_package_id"] + ":" + topology["core_id"]
-        core_groups.setdefault(core, []).append(name)
-    record["actors_sharing_visible_cores"] = ([names for names in core_groups.values() if len(names) > 1]
+        core_groups.setdefault(core, set()).add(name)
+    record["actors_sharing_visible_cores"] = ([sorted(group) for group in core_groups.values() if len(group) > 1]
                                               if core_groups is not None else None)
     effective_ring = args.baseline_ring if variant == "baseline" and args.baseline_ring else ring
     record["configured_ring"] = effective_ring
@@ -327,6 +372,8 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
             config = dict(listen=f"127.0.0.1:{port}", routes=[dict(sni="example.com", backend=f"127.0.0.1:{origin_port}")],
                           max_connections=max(2048, count + 32), max_handshakes=64, relay_buffer_bytes=effective_ring,
                           idle_timeout_ms=0, stats_interval_ms=0, log_level="none", log_format="json", reuse_port=proxy_count > 1)
+            if workers > 1 or args.compare == "workers":
+                config["workers"] = workers
             config_path = directory / "config.json"
             config_path.write_text(json.dumps(config, indent=2) + "\n")
             for i in range(proxy_count):
@@ -336,7 +383,7 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
                 process = spawn([args.binaries[variant], str(config_path.resolve())], mapping[f"proxy{i}"], stdout=log, stderr=log)
                 proxies.append((process, path))
                 actors[f"proxy{i}"] = process
-                wait_for_listener(process, port)
+                wait_for_listener(process, port, workers)
         generator_mode = "bulk" if isolated_probe else mode
         generator_engine = "native" if args.generator_engine == "native" and generator_mode == "bulk" else "python"
         record["generator_engine"], record["origin_engine"] = generator_engine, args.origin_engine
@@ -367,7 +414,7 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
         if proxies:
             perf = profiling.Perf(capability, [p.pid for p, _ in proxies], directory / "proxy", record=diagnostic)
             perf_enabled = perf.gate("enable")
-        before_stats = [proxy_snapshot(p, path, metrics_enabled, sample_cpu=True) for p, path in proxies]
+        before_stats = [proxy_snapshot(p, path, metrics_enabled, workers, sample_cpu=True) for p, path in proxies]
         before = {name: collect.snapshot(p.pid) for name, p in actors.items()}
         peaks = {name: s["rss_bytes"] for name, s in before.items()}
         go_ns = time.monotonic_ns()
@@ -379,7 +426,7 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
         if isolated_probe:
             record["probe_window"] = probe.event("window", 30)
         notified_ns = time.monotonic_ns()
-        after_stats = [proxy_snapshot(p, path, metrics_enabled, sample_cpu=True) for p, path in proxies]
+        after_stats = [proxy_snapshot(p, path, metrics_enabled, workers, sample_cpu=True) for p, path in proxies]
         after = {name: collect.snapshot(p.pid) for name, p in actors.items()}
         stats = [delta(a["stats"], b["stats"]) for a, b in zip(before_stats, after_stats)]
         forwarded = sum(s["bytes_client_to_backend"] + s["bytes_backend_to_client"] for s in stats) if stats else window["tx"] + window["rx"]
@@ -387,6 +434,8 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
             forwarded += record["probe_window"]["tx"] + record["probe_window"]["rx"]
         record["forwarded_bytes_window"] = forwarded
         record["stats_window"] = stats
+        if workers > 1 and proxies:
+            record["worker_stats_window"] = [delta(a, b) for a, b in zip(before_stats[0]["workers"], after_stats[0]["workers"])]
         record["cpu"] = {name: collect.difference(before[name], after[name], peak_rss=peaks[name]) for name in actors}
         proxy_cpu = []
         for i, (start_sample, end_sample, counters) in enumerate(zip(before_stats, after_stats, stats)):
@@ -425,16 +474,14 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
         for p, path in proxies:
             deadline = time.monotonic() + 5
             while True:
-                snapshot = proxy_snapshot(p, path, metrics_enabled)
+                snapshot = proxy_snapshot(p, path, metrics_enabled, workers)
                 if snapshot["stats"]["active"] == 0:
                     break
                 if time.monotonic() >= deadline:
                     raise RuntimeError("proxy did not reclaim connections after drain")
                 time.sleep(.02)
-            # Shared pipes are lazy: an idle process may retain only its base fds
-            # or also the four process-owned pipe fds.
             splice = args.baseline_splice is not False if variant == "baseline" else args.relay_splice
-            post.append(dict(proc=collect.snapshot(p.pid), stats=snapshot["stats"], allowed_idle_fds=[6, 10] if splice else [6]))
+            post.append(dict(proc=collect.snapshot(p.pid), stats=snapshot["stats"], allowed_idle_fds=idle_fds(workers, splice)))
         record["after_drain"] = post
         for client in clients:
             client.send("finish")
@@ -504,14 +551,14 @@ def summarize(records, args):
                                    and r["ring"] == (0 if variant == "direct" else ring) and r["variant"] == variant), key=lambda r: r["repeat"])
                 if variant == "direct" and ring != args.rings[0]:
                     continue
-                keys = ("echo_goodput_gbit_s", "cpu_gbit", "cycles_byte", "instructions_byte", "syscalls_gib", "latency_us_p50",
+                keys = ("echo_goodput_gbit_s", "cpu_cores", "cpu_gbit", "cycles_byte", "instructions_byte", "syscalls_gib", "latency_us_p50",
                         "latency_us_p99", "latency_us_p999", "rss", "connections_per_second", "round_trips_per_second")
                 complete = len(selected) == args.repeats and all(r["passed"] for r in selected)
                 values = {k: spread([metric(r, k) for r in selected]) if complete else None for k in keys}
                 comparisons = {}
                 base = sorted((r for r in records if not r["diagnostic_record"] and r["mode"] == mode and r["concurrency"] == count
-                               and r["ring"] == ring and r["variant"] == "baseline"), key=lambda r: r["repeat"])
-                if variant in ("candidate", "metrics") and complete and len(base) == args.repeats and all(r["passed"] for r in base):
+                               and r["ring"] == ring and r["variant"] in ("baseline", "workers-1")), key=lambda r: r["repeat"])
+                if variant in ("candidate", "metrics", "workers-2", "workers-4") and complete and len(base) == args.repeats and all(r["passed"] for r in base):
                     comparisons = {k: paired([metric(r, k) for r in base], [metric(r, k) for r in selected]) for k in keys}
                 ordinary = sorted((r for r in records if not r["diagnostic_record"] and r["mode"] == mode and r["concurrency"] == count
                                    and r["ring"] == ring and r["variant"] == "candidate"), key=lambda r: r["repeat"])
@@ -519,24 +566,33 @@ def summarize(records, args):
                 if variant == "metrics" and complete and len(ordinary) == args.repeats and all(r["passed"] for r in ordinary):
                     observer = {k: paired([metric(r, k) for r in ordinary], [metric(r, k) for r in selected]) for k in keys}
                 process_count = selected[0].get("process_count", 1) if selected else None
+                worker_count = selected[0].get("workers_per_process", 1) if selected else None
+                shared = any(r.get("shared_proxy_cpus") for r in selected + base)
                 base_processes = base[0].get("process_count", 1) if base else None
                 scaling = None
                 throughput = comparisons.get("echo_goodput_gbit_s")
-                if throughput and process_count and base_processes and process_count != base_processes:
-                    factor = process_count / base_processes
-                    bounds = throughput["bootstrap_95_percent"]
-                    scaling = dict(processes_ratio=factor, efficiency_percent=(throughput["delta_percent"] + 100) / factor,
-                                   bootstrap_95_percent=[(x + 100) / factor for x in bounds] if bounds else None)
+                if throughput and not shared and base_processes and process_count:
+                    if process_count != base_processes:
+                        scaling = dict(processes_ratio=process_count / base_processes)
+                    elif variant in ("workers-2", "workers-4"):
+                        scaling = dict(workers_ratio=worker_count / base[0]["workers_per_process"])
+                    if scaling:
+                        factor = scaling.get("workers_ratio", scaling.get("processes_ratio"))
+                        bounds = throughput["bootstrap_95_percent"]
+                        scaling.update(efficiency_percent=(throughput["delta_percent"] + 100) / factor,
+                                       bootstrap_95_percent=[(x + 100) / factor for x in bounds] if bounds else None)
                 groups.append(dict(mode=mode, concurrency=count, ring=0 if variant == "direct" else ring, variant=variant,
-                                   process_count=process_count, scaling_efficiency=scaling,
+                                   process_count=process_count, workers_per_process=worker_count, scaling_efficiency=scaling,
+                                   shared_proxy_cpus=shared, reference=base[0]["variant"] if base else None,
+                                   build_cpu=selected[0].get("build_cpu") if selected else None,
                                    configured_ring=selected[0].get("configured_ring", ring) if selected else None,
                                    passed=sum(r["passed"] for r in selected), requested=args.repeats, metrics=values,
                                    vs_baseline=comparisons, vs_candidate=observer))
     (args.output / "summary.json").write_text(json.dumps(groups, indent=2) + "\n")
     print(json.dumps(dict(event="summary", groups=groups), sort_keys=True), flush=True)
     lines = ["## Paired relay measurements", "", "One runner; production fast and diagnostic counters are shown separately.", "",
-             "| Workload | Configured ring | Variant / proxies | Passed | Echo Gbit/s (CV) | CPU s/Gbit | p50 / p99 / p99.9 µs | RSS MiB | Decision for this sample |",
-             "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+             "| Workload | Configured ring | Variant / processes × workers | Passed | Echo Gbit/s (CV) | CPU cores | CPU s/Gbit | p50 / p99 / p99.9 µs | RSS MiB | Decision for this sample |",
+             "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
     def show(value):
         return f"{value['median']:.4g}" if value else "—"
     for group in groups:
@@ -544,13 +600,13 @@ def summarize(records, args):
         throughput = value["echo_goodput_gbit_s"]
         cv = f" ({throughput['cv']:.1%})" if throughput and throughput["cv"] is not None else ""
         rss = f"{value['rss']['median'] / (1 << 20):.2f}" if value["rss"] else "—"
-        lines.append(f"| {group['mode']}:{group['concurrency']} | {group['configured_ring']} | {group['variant']} / {group['process_count']} | {group['passed']}/{group['requested']} | "
-                     f"{show(throughput)}{cv} | {show(value['cpu_gbit'])} | {show(value['latency_us_p50'])} / "
+        lines.append(f"| {group['mode']}:{group['concurrency']} | {group['configured_ring']} | {group['variant']} / {group['process_count']} × {group['workers_per_process']} | {group['passed']}/{group['requested']} | "
+                     f"{show(throughput)}{cv} | {show(value['cpu_cores'])} | {show(value['cpu_gbit'])} | {show(value['latency_us_p50'])} / "
                      f"{show(value['latency_us_p99'])} / {show(value['latency_us_p999'])} | {rss} | {decision(group)} |")
     labels = (("echo_goodput_gbit_s", "Echo"), ("cpu_gbit", "CPU/Gbit"), ("cycles_byte", "Cycles/byte"),
               ("instructions_byte", "Instructions/byte"), ("syscalls_gib", "Syscalls/GiB"), ("latency_us_p50", "p50"),
               ("latency_us_p99", "p99"), ("latency_us_p999", "p99.9"), ("rss", "RSS"), ("connections_per_second", "Churn/s"))
-    for comparison, title in (("vs_baseline", "Paired change against baseline"), ("vs_candidate", "Observer effect: counters against ordinary candidate")):
+    for comparison, title in (("vs_baseline", "Paired change against workers-1" if "workers-1" in args.variants else "Paired change against baseline"), ("vs_candidate", "Observer effect: counters against ordinary candidate")):
         lines += ["", f"### {title}", "", "Percent change and 95% bootstrap interval; lower CPU, latency and RSS are better.", "",
                   "| Workload / ring | Variant | " + " | ".join(label for _, label in labels) + " |",
                   "| --- | --- | " + " | ".join("---:" for _ in labels) + " |"]
@@ -563,10 +619,14 @@ def summarize(records, args):
               "p99.9 needs 10,000 retained samples; confidence intervals describe these pairs, not future hosts.", ""]
     lines += ["Perf tracepoint counts include the available syscalls listed in metadata. With basic profiling only the metrics variant has counted relay calls; its scope excludes socket/setsockopt, signal reads and clock calls.", ""]
     for group in groups:
-        if group["variant"] == "candidate" and group["scaling_efficiency"]:
+        if group["shared_proxy_cpus"]:
+            lines.append(f"{group['mode']}:{group['concurrency']} {group['variant']} shares logical CPUs with workload actors. "
+                         "Treat these results as contention measurements only.\n")
+        if group["scaling_efficiency"]:
             scaling = group["scaling_efficiency"]
+            unit = "workers" if "workers_ratio" in scaling else "processes"
             lines.append(f"{group['mode']}:{group['concurrency']} scaling efficiency: {scaling['efficiency_percent']:.2f}% "
-                         f"for {scaling['processes_ratio']:g}× proxy processes. Inspect generator/origin saturation before treating this as a scaling ceiling.\n")
+                         f"for {scaling[unit + '_ratio']:g}× {unit}. Inspect generator/origin saturation before treating this as a scaling ceiling.\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
             output.write("\n".join(lines))
@@ -582,7 +642,9 @@ def show_change(value):
 def decision(group):
     if group["passed"] != group["requested"]:
         return "incomplete / failed"
-    if group["variant"] != "candidate":
+    if group.get("shared_proxy_cpus"):
+        return "shared CPUs / contention only"
+    if group["variant"] not in ("candidate", "workers-2", "workers-4"):
         return "diagnostic" if group["variant"] == "metrics" else "control"
     if group["mode"] == "loaded-latency":
         latency = metric_decision(group, "latency_us_p99")
@@ -618,6 +680,56 @@ def trial_order(args):
                         yield mode, count, variant, 0 if variant == "direct" else ring, repeat
 
 
+def require_v3():
+    # Match the deployment gate, including Linux's alternative LZCNT flag.
+    required = set("cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx avx2 bmi1 bmi2 f16c fma movbe xsave".split())
+    flags = {}
+    for block in (read_optional("/proc/cpuinfo") or "").split("\n\n"):
+        fields = {k.strip(): v.strip() for k, v in (line.split(":", 1) for line in block.splitlines() if ":" in line)}
+        if "processor" in fields:
+            flags[fields["processor"]] = set(fields.get("flags", "").split())
+    for cpu in os.sched_getaffinity(0):
+        available = flags.get(str(cpu), set())
+        if platform.machine() != "x86_64" or not required <= available or not available.intersection({"abm", "lzcnt"}):
+            raise ValueError(f"x86_64_v3 unavailable on CPU {cpu}")
+
+
+def configure_comparison(args, options):
+    args.compare = options.get("compare")
+    workers = options.get("workers", 1)
+    if type(workers) is not int or workers not in (1, 2, 4):
+        raise ValueError("workers must be 1, 2 or 4")
+    if args.compare not in (None, "workers", "amd64-v3"):
+        raise ValueError("compare must be workers or amd64-v3")
+    if (args.compare or workers > 1) and args.topology_processes != 1:
+        raise ValueError("worker and profile experiments require processes=1")
+    args.baseline_cpu = os.environ.get("BENCH_BASELINE_CPU") if args.baseline else None
+    if args.compare:
+        conflicts = set(options).intersection({"variants", "baseline_ring", "baseline_processes", "baseline_splice"})
+        if conflicts or args.metrics_binary or args.profiling != "basic" or not args.relay_splice:
+            raise ValueError("controlled comparisons need ordinary fast builds with matched settings and basic profiling")
+        if args.compare == "workers":
+            if args.baseline or "workers" in options:
+                raise ValueError("compare=workers uses one binary and selects 1/2/4 automatically")
+            args.worker_counts = {f"workers-{n}": n for n in (1, 2, 4)}
+            args.binaries = {name: args.binary for name in args.worker_counts}
+            args.variants = list(args.binaries)
+            args.topology_workers = 4
+            return
+        if not args.baseline or args.baseline_cpu != "baseline" or args.build_cpu != "x86_64_v3" or "cpu" in options:
+            raise ValueError("compare=amd64-v3 requires the workflow's baseline and x86_64_v3 binaries")
+        if not os.environ.get("GITHUB_SHA") or os.environ.get("BENCH_BASELINE_SHA") != os.environ["GITHUB_SHA"]:
+            raise ValueError("CPU comparison requires identical source revisions")
+        for prefix in ("BENCH_", "BENCH_BASELINE_"):
+            if os.environ.get(prefix + "BUILD_MODE") != "fast" or os.environ.get(prefix + "ZIG_VERSION") != "0.17.1":
+                raise ValueError("CPU comparison requires two Zig 0.17.1 fast builds")
+        require_v3()
+        args.baseline_splice = True
+        args.variants = ["baseline", "candidate"]
+    args.worker_counts = {key: workers for key in args.binaries}
+    args.topology_workers = workers
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
@@ -636,7 +748,8 @@ def main():
     parser.add_argument("--options", default="{}", help="JSON: chunk_bytes, inflight_bytes, warmup, variants, drain_timeout, baseline_ring")
     args = parser.parse_args()
     options = json.loads(args.options)
-    if set(options) - {"chunk_bytes", "inflight_bytes", "warmup", "warmup_bytes", "variants", "drain_timeout", "generator", "generator_workers", "origin", "origin_io", "baseline_ring", "baseline_processes", "cpu", "relay_splice", "baseline_splice"}:
+    if set(options) - {"chunk_bytes", "inflight_bytes", "warmup", "warmup_bytes", "variants", "drain_timeout", "generator", "generator_workers", "origin", "origin_io", "baseline_ring", "baseline_processes", "cpu", "relay_splice", "baseline_splice",
+                       "workers", "compare"}:
         parser.error("unknown laboratory option")
     args.chunk_bytes, args.inflight_bytes = int(options.get("chunk_bytes", 65536)), int(options.get("inflight_bytes", 262144))
     args.warmup, args.drain_timeout = float(options.get("warmup", 1)), float(options.get("drain_timeout", 15))
@@ -681,6 +794,7 @@ def main():
     args.variants = options.get("variants", ["direct"] + list(args.binaries))
     if not args.variants or len(set(args.variants)) != len(args.variants) or any(v != "direct" and v not in args.binaries for v in args.variants):
         parser.error("variants must select distinct provided binaries or direct")
+    configure_comparison(args, options)
     args.cases = [(m, int(n)) for m, n in (case.split(":") for case in args.workloads.split(","))]
     if any(m not in ("bulk", "latency", "churn", "loaded-latency") or not 1 <= n <= 10000 for m, n in args.cases) or len(set(args.cases)) != len(args.cases):
         parser.error("workloads must be distinct MODE:STREAMS, streams 1..10000")
@@ -704,14 +818,22 @@ def main():
         resource.setrlimit(resource.RLIMIT_NOFILE, (required, hard))
     args.output.mkdir(parents=True, exist_ok=True)
     cpus = sorted(os.sched_getaffinity(0))
-    args.available_cpus = cpus
     args.cpu_topology = collect.cpu_topology(cpus)
+    if args.topology_workers > 1:
+        # Assign one logical CPU per visible core before using SMT siblings.
+        first = {}
+        for cpu in cpus:
+            topology = args.cpu_topology[str(cpu)]
+            first.setdefault((topology["physical_package_id"], topology["core_id"]), cpu)
+        primaries = set(first.values())
+        cpus = sorted(cpus, key=lambda cpu: cpu not in primaries)
+    args.available_cpus = cpus
     metadata = dict(commit=os.environ.get("GITHUB_SHA"), baseline_sha=os.environ.get("BENCH_BASELINE_SHA"),
                     candidate_sha=os.environ.get("GITHUB_SHA"), build_mode=os.environ.get("BENCH_BUILD_MODE"),
                     baseline_zig_version=os.environ.get("BENCH_BASELINE_ZIG_VERSION"),
                     baseline_build_mode=os.environ.get("BENCH_BASELINE_BUILD_MODE"),
                     candidate_build_cpu=args.build_cpu,
-                    baseline_build_cpu=os.environ.get("BENCH_BASELINE_CPU") if args.baseline else None,
+                    baseline_build_cpu=args.baseline_cpu,
                     candidate_zig_version=os.environ.get("BENCH_ZIG_VERSION"),
                     cpu_model=read_optional("/proc/cpuinfo"), architecture=platform.machine(), cpu_count=os.cpu_count(),
                     affinity=cpus, kernel=platform.release(), python=platform.python_version(), zig_version=os.environ.get("BENCH_ZIG_VERSION"),
@@ -732,10 +854,10 @@ def main():
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
             output.write("Actor affinity uses logical CPUs. Check cpu_topology and actors_sharing_visible_cores in raw data for SMT/core sharing.\n\n")
     workers_needed = max(min(args.generator_workers, n) if m in ("bulk", "loaded-latency") else 1 for m, n in args.cases)
-    required_cpus = args.topology_processes + 1 + workers_needed
-    if len(cpus) < required_cpus and (args.topology_processes > 1 or workers_needed > 1):
-        skipped = dict(available=False, reason="insufficient distinct CPUs for proxies, origin and generator",
-                       requested_proxy_processes=args.topology_processes, available_cpus=cpus,
+    required_cpus = max(args.topology_workers, args.topology_processes + 1 + workers_needed)
+    if len(cpus) < required_cpus and (args.topology_processes > 1 or args.topology_workers > 1 or workers_needed > 1 or args.compare):
+        skipped = dict(available=False, reason="insufficient CPUs for requested proxy and workload topology",
+                       requested_proxy_processes=args.topology_processes, requested_workers=args.topology_workers, available_cpus=cpus,
                        required_workloads=args.require_workloads)
         (args.output / "scale-out-unavailable.json").write_text(json.dumps(skipped, indent=2) + "\n")
         print(json.dumps(dict(event="scale_out", **skipped)), flush=True)
@@ -744,7 +866,9 @@ def main():
                 status = "Required workloads unavailable" if args.require_workloads else "Scale-out skipped"
                 output.write(f"{status}: proxies, origin and generators need {required_cpus} distinct CPUs; {len(cpus)} available.\n")
         return int(args.require_workloads)
-    os.sched_setaffinity(0, {cpus[min(required_cpus, len(cpus) - 1)]})
+    peers = 1 + workers_needed + int(any(mode == "loaded-latency" for mode, _ in args.cases))
+    reserved = max(args.topology_processes, args.topology_workers) + peers
+    os.sched_setaffinity(0, {cpus[min(reserved, len(cpus) - 1)]})
     records = []
     try:
         for mode, count, variant, ring, repeat in trial_order(args):

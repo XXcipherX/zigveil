@@ -33,11 +33,47 @@ binary; both are the defaults. Profiling defaults to `basic`; `perf-stat` and
 `perf-record` are explicit diagnostic choices. For a code comparison, supply the
 full production commit immediately before the change. That revision must support
 Zig 0.17.1. Match baseline/candidate configuration to isolate the code change.
-Actions passes the same explicit CPU profile to candidate, baseline and diagnostic
-builds. Raw metadata and the job summary record both comparison CPU profiles.
+Revision comparisons use one CPU profile for the candidate, baseline and
+diagnostic build. Metadata and the job summary record the actual profiles.
+
+### Worker scaling and CPU profiles
+
+Use the existing workflow inputs. These two experiments select their own variants.
+Leave the baseline ref empty, processes at 1, instrumentation off, splice enabled
+and profiling at basic. Do not supply baseline overrides.
+
+```sh
+gh workflow run benchmarks.yml -f architecture=both -f duration=10 -f repeats=6 \
+  -f workloads=bulk:100,latency:10,loaded-latency:100,churn:16 -f 'options={"compare":"workers"}'
+gh workflow run benchmarks.yml -f architecture=amd64 -f duration=10 -f repeats=6 \
+  -f workloads=bulk:100,latency:10,loaded-latency:100,churn:16 -f 'options={"compare":"amd64-v3"}'
+```
+
+- `workers` rotates one ordinary binary through 1, 2 and 4 serving workers in a
+  single process. Connection and handshake totals stay fixed. The proxy inherits
+  a mask of N logical CPUs, preferring separate visible cores. Linux schedules the
+  controller and workers inside it. Generator, origin and probe keep their CPUs
+  across variants. Paired changes use workers-1 as the reference. For a fixed
+  count in an ordinary run or CPU pair, use `"workers":2` or `"workers":4`.
+- Four workers need at least four logical CPUs. Six allow a separate generator
+  and origin, seven also isolate a loaded RTT probe. Each additional generator
+  needs one more CPU. When peers overlap the proxy, `shared_proxy_cpus` records
+  the overlap and the summary withholds the scaling efficiency and verdict.
+  Check visible SMT siblings, CPU quotas and actor saturation even with disjoint
+  masks. Optional repository variables `ZIGVEIL_BENCH_AMD64_RUNNER` and
+  `ZIGVEIL_BENCH_ARM64_RUNNER` select larger compatible GitHub-hosted runner labels.
+- `amd64-v3` builds the same SHA twice with Zig 0.17.1 fast. The workflow checks
+  v3 support on every allowed CPU and alternates baseline/v3, then v3/baseline.
+  Both variants share the baseline-built workload executable. Choose an even
+  repeat count for balanced order and at least four for paired intervals.
+  Omit the `cpu` option in this mode.
+
+### Other options
 
 | JSON option | Default | Purpose |
 | --- | --- | --- |
+| `compare` | omitted | Controlled `workers` sweep or `amd64-v3` pair |
+| `workers` | 1 | Serving workers per process (1, 2 or 4). Multi-worker runs require processes=1 |
 | `chunk_bytes` | 65536 | Send chunk, 256..1048576, a multiple of 256 |
 | `inflight_bytes` | 262144 | Unreturned echo bytes per stream; at least one chunk |
 | `warmup` | 1 | Established-stream warmup seconds, 0..30 |
@@ -143,6 +179,14 @@ interval against a baseline. Compare latency at similar load.
 An interval excluding zero describes these pairs, not another host.
 
 ## CPU and profiling
+
+For a threaded proxy, sum `/proc/PID/task/TID/schedstat` for all workers
+and the controller exactly once. An incomplete scan or changed task set uses
+process-wide `/proc/PID/stat` ticks for the whole window with the same uncertainty
+gate. CPU percentages can exceed 100%. The summary shows equivalent busy cores.
+Raw task times are keyed by Linux TID. Separate `worker_stats_window` entries
+use daemon worker IDs and reconcile to the process totals. Idle fd counts allow
+one lazy four-fd pipe pair per worker.
 
 `/proc` captures user/system CPU, total scheduled CPU, utilization per core,
 CPU seconds per forwarded Gbit, context switches, faults, migrations, runqueue

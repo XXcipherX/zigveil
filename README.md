@@ -71,7 +71,9 @@ changes retain the complete matrix. A manual **Linux CI** run always selects ful
 verification, including for a documentation-only commit.
 
 The manual **Benchmarks** workflow measures bulk, latency and connection churn
-with direct-origin controls on native amd64/arm64 runners. Results and environment
+with direct-origin controls on native amd64/arm64 runners. Set the JSON options to
+`{"compare":"workers"}` for a single process with 1/2/4 workers, or select amd64
+and `{"compare":"amd64-v3"}` for a paired CPU profile run. Results and environment
 metadata are saved as artifacts; see the [benchmark guide](bench/README.md#paired-measurements).
 
 ## Configure and run

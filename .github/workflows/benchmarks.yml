@@ -44,7 +44,7 @@ on:
         default: both
         options: [both, amd64, arm64]
       options:
-        description: JSON options (chunk_bytes, inflight_bytes, warmup, variants, generator_workers, origin_io, baseline_ring, baseline_processes, cpu, relay_splice)
+        description: 'JSON options including compare (workers or amd64-v3), workers, variants, cpu, generator_workers and relay_splice'
         type: string
         default: '{}'
 permissions:
@@ -58,7 +58,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.architecture == 'both' && '["amd64","arm64"]' || format('["{0}"]', inputs.architecture)) }}
-    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-26.04' || 'ubuntu-26.04-arm' }}
+    runs-on: ${{ matrix.arch == 'amd64' && (vars.ZIGVEIL_BENCH_AMD64_RUNNER || 'ubuntu-26.04') || (vars.ZIGVEIL_BENCH_ARM64_RUNNER || 'ubuntu-26.04-arm') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -87,14 +87,34 @@ jobs:
       - name: Build ordinary production fast
         env:
           BENCH_OPTIONS: ${{ inputs.options }}
+          BENCH_ARCH: ${{ inputs.architecture }}
+          EXTERNAL_BASELINE: ${{ inputs.baseline != '' }}
         run: |
           set -euo pipefail
+          compare=$(python3 -c 'import json,os; print(json.loads(os.environ["BENCH_OPTIONS"]).get("compare",""))')
           cpu=$(python3 -c 'import json,os; v=json.loads(os.environ["BENCH_OPTIONS"]).get("cpu","baseline"); assert v in ("baseline","native","x86_64_v3"); print(v)')
           splice=$(python3 -c 'import json,os; v=json.loads(os.environ["BENCH_OPTIONS"]).get("relay_splice",True); assert type(v) is bool; print(str(v).lower())')
+          if [[ "$compare" == amd64-v3 ]]; then
+            if [[ "$BENCH_ARCH" != amd64 || "$EXTERNAL_BASELINE" == true || "$cpu" != baseline || "$splice" != true ]]; then
+              echo 'CPU pairs require architecture=amd64, no baseline ref and default production settings.' >&2
+              exit 1
+            fi
+            (cd bench && python3 -c 'import ci; ci.require_v3()')
+            zig build -Doptimize=fast -Dcpu=baseline -Drelay_splice=true -Dbench_tools=true --prefix "$RUNNER_TEMP/baseline"
+            echo "BENCH_BASELINE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+            echo "BENCH_BASELINE_ZIG_VERSION=$(zig version)" >> "$GITHUB_ENV"
+            echo "BENCH_BASELINE_BUILD_MODE=fast" >> "$GITHUB_ENV"
+            echo "BENCH_BASELINE_CPU=baseline" >> "$GITHUB_ENV"
+            cpu=x86_64_v3
+            zig build -Doptimize=fast -Dcpu="$cpu" -Drelay_splice=true --prefix "$RUNNER_TEMP/candidate"
+            echo "BENCH_NATIVE=$RUNNER_TEMP/baseline/bin/zigveil-bench" >> "$GITHUB_ENV"
+          else
+            zig build -Doptimize=fast -Dcpu="$cpu" -Drelay_splice="$splice" -Dbench_tools=true --prefix "$RUNNER_TEMP/candidate"
+            echo "BENCH_NATIVE=$RUNNER_TEMP/candidate/bin/zigveil-bench" >> "$GITHUB_ENV"
+          fi
           echo "BENCH_CPU=$cpu" >> "$GITHUB_ENV"
           echo "BENCH_SPLICE=$splice" >> "$GITHUB_ENV"
           echo "BENCH_ZIG_VERSION=$(zig version)" >> "$GITHUB_ENV"
-          zig build -Doptimize=fast -Dcpu="$cpu" -Drelay_splice="$splice" -Dbench_tools=true --prefix "$RUNNER_TEMP/candidate"
       - name: Build optional baseline with Zig ${{ env.ZIG_VERSION }}
         if: inputs.baseline != ''
         working-directory: .baseline
@@ -123,7 +143,6 @@ jobs:
           BENCH_PROFILING: ${{ inputs.profiling }}
           BENCH_PROCESSES: ${{ inputs.processes }}
           BENCH_OPTIONS: ${{ inputs.options }}
-          HAVE_BASELINE: ${{ inputs.baseline != '' }}
           HAVE_METRICS: ${{ inputs.instrumentation }}
         run: |
           set -euo pipefail
@@ -132,10 +151,10 @@ jobs:
             "$BENCH_ZIG_VERSION" "$BENCH_BUILD_MODE" "$BENCH_CPU" \
             "${BENCH_BASELINE_ZIG_VERSION:-none}" "${BENCH_BASELINE_BUILD_MODE:-none}" "${BENCH_BASELINE_CPU:-none}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ "$HAVE_BASELINE" == true ]]; then extra+=(--baseline "$RUNNER_TEMP/baseline/bin/zigveil"); fi
+          if [[ -n "${BENCH_BASELINE_SHA:-}" ]]; then extra+=(--baseline "$RUNNER_TEMP/baseline/bin/zigveil"); fi
           if [[ "$HAVE_METRICS" == true ]]; then extra+=(--metrics-binary "$RUNNER_TEMP/metrics/bin/zigveil"); fi
           python3 bench/ci.py --binary "$RUNNER_TEMP/candidate/bin/zigveil" "${extra[@]}" \
-            --native-binary "$RUNNER_TEMP/candidate/bin/zigveil-bench" \
+            --native-binary "$BENCH_NATIVE" \
             --duration "$BENCH_DURATION" --repeats "$BENCH_REPEATS" \
             --workloads "$BENCH_WORKLOADS" --rings "$BENCH_RINGS" \
             --profiling "$BENCH_PROFILING" --processes "$BENCH_PROCESSES" --options "$BENCH_OPTIONS" \

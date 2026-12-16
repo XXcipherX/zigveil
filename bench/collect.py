@@ -23,31 +23,60 @@ def cpu_topology(cpus):
     return topology
 
 
+def read_status(root):
+    return dict(line.split(":", 1) for line in (root / "status").read_text().splitlines())
+
+
+def task_counters(root, status):
+    # /proc/PID/schedstat is only the leader. Include the controller exactly
+    # once, and never combine a partial task scan with process-wide stat ticks.
+    count = int(status["Threads"])
+    tasks = [root] if count == 1 else sorted((root / "task").iterdir())
+    if len(tasks) != count:
+        raise ValueError("thread count changed during CPU sampling")
+    runtimes = {}
+    queue = slices = voluntary = involuntary = migrations = 0
+    for task in tasks:
+        current = status if count == 1 else read_status(task)
+        voluntary += int(current["voluntary_ctxt_switches"])
+        involuntary += int(current["nonvoluntary_ctxt_switches"])
+        try:
+            sched = dict(line.split(":", 1) for line in (task / "sched").read_text().splitlines() if ":" in line)
+            if migrations is not None:
+                migrations += int({k.strip(): v for k, v in sched.items()}["se.nr_migrations"])
+        except (OSError, KeyError, ValueError):
+            migrations = None
+        try:
+            runtime, waiting, switches = map(int, (task / "schedstat").read_text().split()[:3])
+            runtimes[task.name] = runtime
+            queue += waiting
+            slices += switches
+        except (OSError, ValueError):
+            pass
+    complete = len(runtimes) == count
+    return dict(tids=[task.name for task in tasks], task_runtime_ns=runtimes if complete else None,
+                runtime_ns=sum(runtimes.values()) if complete else None,
+                runqueue_ns=queue if complete else None, timeslices=slices if complete else None,
+                cpu_migrations=migrations, voluntary_switches=voluntary, involuntary_switches=involuntary)
+
+
 def snapshot(pid):
     root = Path(f"/proc/{pid}")
     stat = (root / "stat").read_text()
     fields = stat[stat.rfind(")") + 2:].split()
-    status = dict(line.split(":", 1) for line in (root / "status").read_text().splitlines())
-    sched = {}
-    try:
-        sched = dict(line.split(":", 1) for line in (root / "sched").read_text().splitlines() if ":" in line)
-        sched = {k.strip(): v.strip() for k, v in sched.items()}
-    except OSError:
-        pass
-    try:
-        runtime_ns, runqueue_ns, timeslices = map(int, (root / "schedstat").read_text().split()[:3])
-    except OSError:
-        runtime_ns = runqueue_ns = timeslices = None
+    status = read_status(root)
+    counters = task_counters(root, status)
     return {"sample_ns": time.monotonic_ns(), "user_ticks": int(fields[11]), "system_ticks": int(fields[12]),
             "minor_faults": int(fields[7]), "major_faults": int(fields[9]),
-            "runtime_ns": runtime_ns, "runqueue_ns": runqueue_ns, "timeslices": timeslices,
-            "cpu_migrations": int(sched["se.nr_migrations"]) if "se.nr_migrations" in sched else None,
+            **counters,
             "rss_bytes": int(status["VmRSS"].split()[0]) * 1024,
             "hwm_rss_bytes": int(status["VmHWM"].split()[0]) * 1024,
             "virtual_bytes": int(status["VmSize"].split()[0]) * 1024,
-            "voluntary_switches": int(status["voluntary_ctxt_switches"]),
-            "involuntary_switches": int(status["nonvoluntary_ctxt_switches"]),
             "threads": int(status["Threads"]), "fds": len(list((root / "fd").iterdir()))}
+
+
+def use_schedstat(samples):
+    return all(s["runtime_ns"] is not None and s.get("tids") == samples[0].get("tids") for s in samples)
 
 
 def difference(before, after, forwarded_bytes=None, peak_rss=None):
@@ -56,7 +85,7 @@ def difference(before, after, forwarded_bytes=None, peak_rss=None):
     user = (after["user_ticks"] - before["user_ticks"]) / hz
     system = (after["system_ticks"] - before["system_ticks"]) / hz
     runtime = ((after["runtime_ns"] - before["runtime_ns"]) / 1e9
-               if after["runtime_ns"] is not None and before["runtime_ns"] is not None else None)
+               if use_schedstat([before, after]) else None)
     cpu = runtime if runtime is not None else user + system
     result = {"seconds": seconds, "user_cpu_seconds": user, "system_cpu_seconds": system,
               "cpu_seconds": cpu, "cpu_source": "schedstat" if runtime is not None else "stat_ticks",
@@ -98,7 +127,7 @@ def counter_window(before, after, forwarded_bytes, peak_rss=None):
         if not (boundary["cpu_before"]["sample_ns"] <= boundary["requested_ns"]
                 <= boundary["sampled_ns"] <= boundary["cpu_after"]["sample_ns"]):
             raise ValueError("CPU samples do not enclose the counter capture")
-    schedstat = all(s["runtime_ns"] is not None for s in samples)
+    schedstat = use_schedstat(samples)
     unit = 1e9 if schedstat else os.sysconf("SC_CLK_TCK")
     values = [s["runtime_ns"] if schedstat else s["user_ticks"] + s["system_ticks"] for s in samples]
     if values != sorted(values):
@@ -112,6 +141,9 @@ def counter_window(before, after, forwarded_bytes, peak_rss=None):
                   cpu_source="schedstat" if schedstat else "stat_ticks",
                   cpu_seconds_lower_bound=lower, cpu_seconds_upper_bound=upper,
                   boundary_uncertainty_seconds=upper - lower)
+    if schedstat and samples[0].get("task_runtime_ns"):
+        result["task_cpu_seconds"] = {tid: (samples[3]["task_runtime_ns"][tid] - ns) / unit
+                                      for tid, ns in samples[0]["task_runtime_ns"].items()}
     result["cpu_percent_one_core"] = result["cpu_seconds"] / result["seconds"] * 100 if result["seconds"] else None
     result["cpu_seconds_per_forwarded_gbit"] = forwarded_cpu_window([result], forwarded_bytes)["cpu_seconds_per_forwarded_gbit"]
     return result
@@ -137,9 +169,7 @@ def main():
         time.sleep(min(.1, max(0, deadline - time.monotonic())))
         after = [snapshot(pid) for pid in args.pid]
         peak_rss = max(peak_rss, sum(x["rss_bytes"] for x in after))
-    hz = os.sysconf("SC_CLK_TCK")
-    cpu_seconds = sum((b["user_ticks"] + b["system_ticks"] - a["user_ticks"] - a["system_ticks"]) / hz
-                      for a, b in zip(before, after))
+    cpu_seconds = sum(difference(a, b)["cpu_seconds"] for a, b in zip(before, after))
     rss = sum(x["rss_bytes"] for x in after)
     result = {"pids": args.pid, "seconds": time.monotonic() - start, "cpu_seconds": cpu_seconds,
               "rss_bytes": rss, "peak_rss_bytes": peak_rss,
