@@ -169,6 +169,9 @@ lookup for unit tests; the production route/relay types still contain numeric
 The startup lookup uses Zig 0.17.1 networking/DNS types with project-owned
 search-name bounds. It reads `/etc/hosts` first, handles localhost, then takes one
 Linux resolver configuration snapshot for all search candidates and queries.
+The hosts reader scans one field at a time across buffer refills. It retains
+one address and up to HostName.max_len bytes of token data. Long aliases are
+skipped individually. Comments end at LF and the final record may end at EOF.
 Invalid or overlong composed names are skipped before copying/query encoding;
 valid search/ndots behavior and the final bare-name lookup are preserved.
 Reject zero DNS attempts before transport setup or retry-time division; this is a

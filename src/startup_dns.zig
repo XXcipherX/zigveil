@@ -54,30 +54,49 @@ fn lookupHosts(name: HostName, io: Io, results: *Results, port: u16) !bool {
     var storage: [512]u8 = undefined;
     var file_reader = file.reader(io, &storage);
     const reader = &file_reader.interface;
+    // Keep only the current field across refills. A length one past the
+    // buffer marks an oversized token, which must never match by prefix.
+    var field: [HostName.max_len]u8 = undefined;
+    var len: usize = 0;
+    var address: ?net.IpAddress = null;
+    var skip_rest = false;
     var found = false;
     while (true) {
-        const line = reader.takeDelimiterExclusive('\n') catch |err| switch (err) {
-            error.StreamTooLong => {
-                _ = reader.discardDelimiterInclusive('\n') catch |discard_err| switch (discard_err) {
-                    error.EndOfStream => break,
-                    error.ReadFailed => return file_reader.err.?,
-                };
-                continue;
-            },
-            error.EndOfStream => break,
+        const c = reader.takeByte() catch |err| switch (err) {
+            error.EndOfStream => if (len == 0) break else '\n',
             error.ReadFailed => return file_reader.err.?,
         };
-        reader.toss(@min(1, reader.bufferedLen()));
-        var comments = std.mem.splitScalar(u8, line, '#');
-        var fields = std.mem.tokenizeAny(u8, comments.first(), " \t");
-        const ip = fields.next() orelse continue;
-        while (fields.next()) |alias| {
-            if (std.ascii.eqlIgnoreCase(alias, name.bytes)) break;
-        } else continue;
-        const address = net.IpAddress.parseIp4(ip, port) catch
-            (net.IpAddress.parseIp6(ip, port) catch continue);
-        try results.putOne(io, address);
-        found = true;
+        if (skip_rest and c != '\n') continue;
+        switch (c) {
+            ' ', '\t', '\r', '\n', '#' => {},
+            else => {
+                if (len < field.len) field[len] = c;
+                if (len <= field.len) len += 1;
+                continue;
+            },
+        }
+        if (len != 0) {
+            if (address) |ip| {
+                if (len <= field.len and std.ascii.eqlIgnoreCase(field[0..len], name.bytes)) {
+                    try results.putOne(io, ip);
+                    found = true;
+                    skip_rest = true;
+                }
+            } else {
+                if (len <= field.len) {
+                    const text = field[0..len];
+                    address = net.IpAddress.parseIp4(text, port) catch
+                        (net.IpAddress.parseIp6(text, port) catch null);
+                }
+                skip_rest = address == null;
+            }
+            len = 0;
+        }
+        if (c == '#') skip_rest = true;
+        if (c == '\n') {
+            address = null;
+            skip_rest = false;
+        }
     }
     return found;
 }

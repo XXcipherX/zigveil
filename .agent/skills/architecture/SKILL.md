@@ -67,6 +67,8 @@ but does not connect. Preserve unicast/self-target checks after resolution.
 `startup_dns.zig` checks composed search names before copying or query encoding,
 using one resolver snapshot per lookup. Preserve hosts/localhost precedence and
 absolute names; skip invalid/overlong search candidates without querying them.
+Keep hosts parsing bounded by field length. Match complete aliases across reader
+refills, ignore comments and preserve the last line even without a newline.
 Each queried name has an absolute DNS deadline; clamp retry deadlines to it and
 check time before every receive batch. Queued discarded replies cannot extend lookup.
 

@@ -101,7 +101,8 @@ or punycode; an optional final dot marks an absolute name. URLs, paths and omitt
 ports are rejected.
 
 Hostnames are resolved once during startup, including `--check`, using `/etc/hosts`
-and `/etc/resolv.conf`. The first IPv4 result is preferred; if none exists, the
+and `/etc/resolv.conf`. Hosts aliases are matched as whole fields, even on lines
+longer than the read buffer. The first IPv4 result is preferred; if none exists, the
 first IPv6 result is selected. Resolution failure prevents startup. The selected
 IP undergoes the same unicast and self-target validation as a numeric backend.
 Resolution finishes and its worker exits before listening. Serving performs no

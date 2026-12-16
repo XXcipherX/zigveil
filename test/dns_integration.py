@@ -162,6 +162,28 @@ class DnsIntegration(unittest.TestCase):
                 self.transfer(proxy)
                 self.assertFalse(dns.requests)
 
+    def test_long_hosts_lines_match_whole_aliases_across_refills(self):
+        name = "backend.example.test"
+        with NameServer() as dns, Origin() as origin:
+            for record in (f"127.0.0.1 {name} " + "alias " * 200 + "\n",
+                           "127.0.0.1 ".ljust(508) + name.upper() + "\r\n",
+                           "127.0.0.1 " + "x" * 1024 + "\t" + name):
+                with self.subTest(length=len(record)), namespace(dns, record) as prefix:
+                    with Daemon(f"{name}:{origin.port}", launch_prefix=prefix) as proxy:
+                        self.transfer(proxy)
+            self.assertFalse(dns.requests)
+
+    def test_hosts_ignore_comments_invalid_addresses_and_oversized_aliases(self):
+        name = "backend.example.test"
+        hosts = ("127.0.0.2 #" + " " * 600 + name + "\n" +
+                 "bad 127.0.0.2 " + name + "\n" +
+                 "127.0.0.2 " + name + "x" * 1024 + "\n")
+        with NameServer() as dns, Origin() as origin, namespace(dns, hosts) as prefix:
+            dns.records[name] = ["127.0.0.1"]
+            with Daemon(f"{name}:{origin.port}", launch_prefix=prefix) as proxy:
+                self.transfer(proxy)
+            self.assertEqual({(name, 1), (name, 28)}, set(dns.requests))
+
     def test_zero_dns_attempts_is_config_error_before_bind(self):
         with NameServer() as dns, namespace(dns, options="timeout:1 attempts:0 ndots:2", search="example.test") as prefix, tempfile.TemporaryDirectory() as directory:
             dns.records["backend.example.test"] = ["127.0.0.1"]
