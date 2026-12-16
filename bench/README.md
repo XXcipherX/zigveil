@@ -65,6 +65,9 @@ Pass `--require-workloads` to `bench/ci.py` when execution is mandatory: unavail
 CPU topology then exits nonzero. Linux CI uses this flag and one generator for its
 shared-splice correctness workloads, including 1000 connections. Optional manual
 scale-out experiments retain the unavailable result when their topology cannot run.
+The native interoperability test explicitly skips its two-generator case below
+four available CPUs. Each executed case requires both workload records and a
+successful result from every requested generator.
 For a paired 1→2 process comparison, build the same revision on both sides,
 select `processes=2` and `options={"baseline_processes":1}`. Generator/origin keep
 the same CPUs across both variants; the summary reports scaling efficiency.

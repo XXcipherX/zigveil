@@ -232,26 +232,34 @@ class Laboratory(unittest.TestCase):
                         '{"variants":["metrics"],"warmup":0.05,"origin":"python"}',
                         '{"variants":["metrics"],"warmup":0.05,"generator":"python"}',
                         '{"variants":["metrics"],"warmup":0.05,"generator_workers":2,"origin_io":"splice"}'):
-            with tempfile.TemporaryDirectory() as directory:
+            settings = json.loads(options)
+            workers = settings.get("generator_workers", 1)
+            with self.subTest(options=settings), tempfile.TemporaryDirectory() as directory:
+                if workers == 2 and len(os.sched_getaffinity(0)) < 4:
+                    self.skipTest("two generators, proxy and origin need four distinct CPUs")
                 result = subprocess.run([sys.executable, str(Path(ci.__file__)), "--binary", BINARY, "--metrics-binary", BINARY,
                                          "--native-binary", NATIVE, "--duration", "1", "--repeats", "1",
                                          "--workloads", "bulk:1000,loaded-latency:10", "--profiling", "basic",
-                                         "--options", options, "--output", directory], capture_output=True, text=True, timeout=60)
+                                         "--require-workloads", "--options", options, "--output", directory],
+                                        capture_output=True, text=True, timeout=60)
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                for path in Path(directory).glob("*/record.json"):
-                    record = json.loads(path.read_text())
+                records = [json.loads(p.read_text()) for p in Path(directory).glob("*/record.json")]
+                self.assertCountEqual([("bulk", 1000), ("loaded-latency", 10)],
+                                      [(r["mode"], r["concurrency"]) for r in records])
+                for record in records:
                     self.assertTrue(record["passed"], record)
                     self.assertEqual(0, record["result"]["corruption_events"])
                     self.assertEqual(record["result"]["bytes_client_to_backend"], record["result"]["bytes_backend_to_client"])
                     self.assertLessEqual(record["result"]["max_observed_inflight_bytes_per_stream"], 262144)
                     self.assertEqual(0, record["after_drain"][0]["stats"]["active"])
-                    if len(record["generator_results"]) == 2:
-                        self.assertEqual(2, len(record["generator_exit_codes"]))
+                    self.assertEqual(workers, len(record["generator_results"]))
+                    self.assertEqual([0] * workers, record["generator_exit_codes"])
+                    if workers == 2:
                         self.assertEqual(record["concurrency"], sum(r["concurrency"] for r in record["generator_results"]))
                         self.assertEqual(record["result"]["bytes_client_to_backend"],
                                          sum(r["bytes_client_to_backend"] for r in record["generator_results"]) +
                                          record.get("probe_result", {}).get("bytes_client_to_backend", 0))
-                    if json.loads(options).get("origin_io") == "splice":
+                    if settings.get("origin_io") == "splice":
                         self.assertIn(record["origin_ready"]["echo_io"], ("shared-splice", "buffered"))
 
     def test_reuseport_pair_uses_distinct_proxy_cpus_and_reclaims_each_process(self):

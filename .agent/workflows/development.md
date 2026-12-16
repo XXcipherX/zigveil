@@ -65,6 +65,8 @@ checks.
 Mandatory shared-splice workloads use --require-workloads, so topology refusal
 cannot pass CI. Use one generator there to keep correctness coverage executable
 on smaller runners; separate performance experiments may require more distinct CPUs.
+In bench_lab, explicitly skip the two-generator subtest below four available CPUs.
+Require both workload records and the requested generator count for every run.
 Adaptive relay changes cover asymmetric bulk/short traffic in both orientations,
 independent activation/deactivation/reactivation, simultaneous bulk, partial I/O,
 pipe reclamation and both FIN halves. Preserve memory layout and compile-out in
