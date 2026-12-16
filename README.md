@@ -116,6 +116,8 @@ is still tried. Each lookup uses one resolver configuration snapshot.
 Each queried name has an absolute DNS deadline based on the resolver timeout.
 An immediate send failure for one nameserver still allows queries to the
 remaining compatible nameservers within that attempt.
+SERVFAIL leaves the query pending for other servers or the next scheduled
+attempt. The resolver's `attempts` setting bounds the number of rounds.
 Retry deadlines stay within that limit; malformed packets and duplicate replies
 cannot extend it. Expiry fails with `NameServerFailure` before listening.
 

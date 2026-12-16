@@ -45,6 +45,8 @@ retry-time division. Preserve hosts/localhost precedence over resolver settings.
 `sendManyTimeout` returns both an optional error and a completed message count.
 Advance past completed datagrams even on error. Keep later nameservers reachable
 after a failed send and use the same deadline for the remaining batch.
+Keep SERVFAIL retries in the scheduled send loop. Respect both the configured
+attempt count and the absolute lookup deadline, even with ready replies.
 `receiveManyTimeout` may complete a ready operation after its deadline. Check the
 boot clock explicitly while draining DNS and clamp each attempt to the lookup's
 overall deadline; malformed/duplicate replies must not suppress retries or expiry.

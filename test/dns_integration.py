@@ -64,6 +64,8 @@ class NameServer:
                 flags = 0x8183 if addresses is None else 0x8180
                 header = packet[:2] + struct.pack("!HHHHH", flags, 1, len(answers), 0, 0)
                 response = header + packet[12:index + 4] + b"".join(answers)
+                if self.reply_mode == "servfail":
+                    response = packet[:2] + struct.pack("!HHHHH", 0x8182, 1, 0, 0, 0) + packet[12:index + 4]
                 if self.reply_mode == "malformed":
                     response = b"\x00"
                 self.socket.sendto(response, peer)
@@ -217,7 +219,7 @@ class DnsIntegration(unittest.TestCase):
             self.assertFalse(dns.requests)
 
     def test_dns_deadline_survives_silence_and_continuous_discarded_replies(self):
-        for reply_mode in ("silent", "malformed", "duplicate_a"):
+        for reply_mode in ("silent", "malformed", "duplicate_a", "servfail"):
             for flags in ([], ["--check"]):
                 with (self.subTest(reply_mode=reply_mode, flags=flags),
                       NameServer(reply_mode) as dns, namespace(dns) as prefix,
@@ -235,7 +237,9 @@ class DnsIntegration(unittest.TestCase):
                     self.assertIn(b"NameServerFailure", result.stderr)
                     self.assertNotIn(b"listening on", result.stderr)
                     self.assertTrue(dns.requests)
-                    self.assertEqual(reply_mode != "silent", dns.flooding.is_set())
+                    self.assertEqual(reply_mode in ("malformed", "duplicate_a"), dns.flooding.is_set())
+                    if reply_mode == "servfail":
+                        self.assertCountEqual([(name, 1), (name, 28)], dns.requests)
 
     def test_dns_failures_and_resolved_self_targets_rejected_before_bind(self):
         with NameServer() as dns, namespace(dns) as prefix, tempfile.TemporaryDirectory() as directory:

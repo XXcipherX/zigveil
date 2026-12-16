@@ -158,14 +158,15 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
     var receive_storage: [2048]u8 = undefined;
     var remaining: usize = answers.len;
     const clock: Io.Clock = .boot;
-    var now = clock.now(io);
-    const deadline = now.addDuration(.fromSeconds(rc.timeout_seconds));
+    const deadline = clock.now(io).addDuration(.fromSeconds(rc.timeout_seconds));
     const attempt_duration: Io.Duration = .{
         .nanoseconds = (std.time.ns_per_s / rc.attempts) * @as(i96, rc.timeout_seconds),
     };
-    send: while (now.nanoseconds < deadline.nanoseconds) : (now = clock.now(io)) {
+    send: for (0..rc.attempts) |attempt| {
+        const now = clock.now(io);
+        if (now.nanoseconds >= deadline.nanoseconds) return error.NameServerFailure;
         const attempt_deadline: Io.Timestamp = .{
-            .nanoseconds = @min(deadline.nanoseconds, now.addDuration(attempt_duration).nanoseconds),
+            .nanoseconds = if (attempt + 1 == rc.attempts) deadline.nanoseconds else @min(deadline.nanoseconds, now.addDuration(attempt_duration).nanoseconds),
         };
         const timeout: Io.Timeout = .{ .deadline = .{ .raw = attempt_deadline, .clock = clock } };
         const max_messages = queries.len * HostName.ResolvConf.max_nameservers;
@@ -204,29 +205,22 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
             for (incoming[0..received]) |*message| {
                 const reply = message.data;
                 if (reply.len < 12 or reply.len > answer_storage[0].len or reply[2] & 0x80 == 0) continue;
-                const ns = for (nameservers) |*ns| {
-                    if (message.from.eql(ns)) break ns;
+                for (nameservers) |*ns| {
+                    if (message.from.eql(ns)) break;
                 } else continue;
                 const index = for (queries, 0..) |request, index| {
                     if (std.mem.eql(u8, reply[0..2], request[0..2])) break index;
                 } else continue;
-                const request = queries[index];
                 const answer = &answers[index];
                 if (answer.len != 0) continue;
-                switch (reply[3] & 15) {
-                    0, 3 => {
-                        @memcpy(answer_storage[index][0..reply.len], reply);
-                        answer.* = answer_storage[index][0..reply.len];
-                        remaining -= 1;
-                        if (remaining == 0) break :send;
-                    },
-                    2 => socket.sendTimeout(io, ns, request, timeout) catch |err| switch (err) {
-                        error.Canceled => return err,
-                        error.Timeout => continue :send,
-                        else => {},
-                    },
-                    else => {},
-                }
+                // SERVFAIL leaves this question open for other servers and the
+                // next scheduled attempt. Replies never trigger extra sends.
+                const rcode = reply[3] & 15;
+                if (rcode != 0 and rcode != 3) continue;
+                @memcpy(answer_storage[index][0..reply.len], reply);
+                answer.* = answer_storage[index][0..reply.len];
+                remaining -= 1;
+                if (remaining == 0) break :send;
             }
             if (recv_err) |err| switch (err) {
                 error.Canceled => return err,
@@ -281,7 +275,7 @@ test "search candidates stay inside DNS and storage limits" {
 test "DNS batches preserve unsent queries and enforce absolute retry deadlines" {
     const ReadyDns = struct {
         const Self = @This();
-        const Reply = enum { wrong_id, duplicate_a, partial_send };
+        const Reply = enum { wrong_id, duplicate_a, partial_send, servfail };
 
         reply: Reply,
         time_ns: i96 = 0,
@@ -348,6 +342,7 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                     data[2] = 0x80;
                     // Io.failing supplies zero random bytes, so the A ID is zero.
                     if (self.reply == .wrong_id) @memset(data[0..2], 0xff);
+                    if (self.reply == .servfail) data[3] = 2;
                     if (self.reply == .partial_send) {
                         if (self.receives > self.backup_queries) return error.Canceled;
                         data[1] = @intCast(self.receives - 1);
@@ -364,7 +359,7 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
         }
     };
 
-    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a, .partial_send }) |reply| {
+    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a, .partial_send, .servfail }) |reply| {
         for ([_]u32{ 1, 2 }) |attempts| {
             var fake: ReadyDns = .{ .reply = reply };
             const io: Io = .{ .userdata = &fake, .vtable = &ReadyDns.vtable };
