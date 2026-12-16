@@ -376,10 +376,17 @@ its `/etc/zigveil/config.json` is reused when no source was specified.
 | `LISTEN` | `0.0.0.0:443` | Listener in a generated first config |
 | `INSTALL_DIR` | `/opt/zigveil` | Dedicated absolute directory under root-owned parents; no whitespace or group/other write access |
 | `IMAGE` | automatic | Explicit image/tag/digest; disables CPU profile selection |
-| `AUTO_IMAGE_CPU_VARIANT` | `true` | Try `latest-amd64-v3` on compatible x86_64 hosts; fall back to `latest` on pull failure |
+| `AUTO_IMAGE_CPU_VARIANT` | `true` | Use `latest-amd64-v3` on compatible x86_64 hosts only when its revision matches `latest` |
 | `NOFILE_LIMIT` | `65536` | Container descriptor limit; must cover configured capacity |
 | `INSTALL_DOCKER` | `true` | Set `false` to require Docker/Compose already installed |
 | `GHCR_USER`, `GHCR_TOKEN` | unset | Optional registry login via password stdin |
+
+Automatic selection pulls the generic tag first. On compatible hosts the
+installer compares the full commit SHA in each image's
+`org.opencontainers.image.revision` label. A missing, invalid or different
+revision, or a failed v3 pull, keeps the generic image. If the generic pull
+fails, installation stops before replacing the service. An explicit `IMAGE`
+bypasses this selection and pulls only the specified reference.
 
 Compose uses host networking, a read-only root filesystem/config mount, only the
 bind-service capability, rotated logs and a 35-second stop watchdog. Installing

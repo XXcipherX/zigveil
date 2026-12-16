@@ -68,6 +68,48 @@ def verify_install_path_guards():
         assert lock.read_bytes() == b"keep lock contents\n"
 
 
+def verify_automatic_image_selection(image, repository, env, port):
+    flags = next((line.split(":", 1)[1].split() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                  if line.startswith("flags") and ":" in line), [])
+    required = set("cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx avx2 bmi1 bmi2 f16c fma movbe xsave".split())
+    if os.uname().machine != "x86_64" or not required.issubset(flags) or not {"lzcnt", "abm"}.intersection(flags):
+        print("Skipping automatic amd64-v3 selection on an incompatible CPU")
+        return
+
+    generic = repository + ":latest"
+    optimized = generic + "-amd64-v3"
+    automatic = dict(env, IMAGE="", DEFAULT_IMAGE_REPO=repository, DEFAULT_IMAGE_TAG="latest",
+                     AUTO_IMAGE_CPU_VARIANT="true")
+
+    def update(expected):
+        result = command("bash", str(ROOT / "deploy/install_docker_compose.sh"), env=automatic)
+        settings = (Path(env["INSTALL_DIR"]) / ".env").read_text().splitlines()
+        assert f"ZIGVEIL_IMAGE={expected}" in settings, result.stdout + result.stderr
+        running = command("docker", "inspect", "-f", "{{.Image}}", "zigveil").stdout.strip()
+        assert running == command("docker", "image", "inspect", "-f", "{{.Id}}", expected).stdout.strip()
+        verify_stream(port)
+
+    # Use the same CI binary for both profiles. Only the revision labels change.
+    def publish(tag, revision):
+        command("docker", "commit", "--change", f"LABEL org.opencontainers.image.revision={revision}",
+                container, tag)
+        command("docker", "push", tag)
+
+    container = command("docker", "create", image).stdout.strip()
+    try:
+        publish(generic, "a" * 40)
+        publish(optimized, "a" * 40)
+        update(optimized)
+        # Only latest advanced. The previous v3 tag still pulls successfully.
+        publish(generic, "b" * 40)
+        update(generic)
+        publish(optimized, "unknown")
+        update(generic)
+        print("Automatic image selection passed for matching, stale and invalid v3 revisions")
+    finally:
+        command("docker", "rm", container, check=False)
+
+
 def run(image):
     assert os.geteuid() == 0, "Run on a disposable host as root"
     unit = Path("/etc/systemd/system/zigveil.service")
@@ -128,6 +170,8 @@ def run(image):
                 verify_stream(port)
                 logs = command("docker", "logs", "zigveil")
                 assert logs.stdout + logs.stderr == "", logs
+                verify_automatic_image_selection(image, registry_image.rsplit(":", 1)[0], env, port)
+                assert config.read_bytes() == original
             finally:
                 print(command("journalctl", "-u", "zigveil.service", "--no-pager", "-n", "80", check=False).stdout)
                 command("systemctl", "disable", "--now", "zigveil.service", check=False)

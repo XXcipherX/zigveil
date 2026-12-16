@@ -164,6 +164,9 @@ FIN, active shutdown and restart remain covered; image size is printed in CI log
 The installer E2E uses an ephemeral local registry and systemd host to verify first
 install, actual traffic, refusal of insufficient fd capacity without disturbing a
 running service, config preservation and a real container update.
+On compatible amd64 hosts the registry also supplies matching, stale and invalid
+v3 revisions. The test checks the selected Compose reference, running image ID
+and traffic after each update.
 The update also verifies log_level none, socket-based readiness and visible explicit
 preflight failures without depending on a startup banner.
 Path regressions reject writable/unowned installation parents and a symlinked

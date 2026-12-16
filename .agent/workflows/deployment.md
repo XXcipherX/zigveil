@@ -57,6 +57,12 @@ before creating/opening installation files. Refuse nonregular/symlinked lock fil
 and open the lock without truncation. A symlink check alone cannot protect a
 directory controlled by another user.
 
+Automatic CPU selection requires a successful generic pull first. The optional
+amd64-v3 image must match its full org.opencontainers.image.revision SHA.
+Keep generic on absent or mismatched labels and v3 pull failures. Preserve
+explicit IMAGE overrides. Verify a generic-only update with a still-pullable
+old v3 tag in the disposable installer registry.
+
 Compose uses host networking; loopback backends refer to the host. Hostname lookup
 uses the container's hosts/resolver files during preflight and startup; check those
 files or configure extra_hosts/dns when host-specific resolution is required. The

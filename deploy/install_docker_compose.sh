@@ -35,6 +35,10 @@ host_supports_v3() {
     [[ "$flags" == *" lzcnt "* || "$flags" == *" abm "* ]]
 }
 
+image_revision() {
+    docker image inspect "$1" | jq -er '.[0].Config.Labels["org.opencontainers.image.revision"] // empty'
+}
+
 require_root_path() {
     local owner mode
     owner="$(stat -c %u -- "$1")" || fail "Cannot inspect $1"
@@ -127,12 +131,11 @@ install_tools
 docker_bin="$(command -v docker)"
 [[ "$docker_bin" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "Unexpected Docker executable path"
 
-auto_selected=false
+try_v3=false
 if [[ -z "$IMAGE" ]]; then
     IMAGE="$DEFAULT_IMAGE_REPO:$DEFAULT_IMAGE_TAG"
     if [[ "$AUTO_IMAGE_CPU_VARIANT" == true ]] && host_supports_v3; then
-        IMAGE="$IMAGE-amd64-v3"
-        auto_selected=true
+        try_v3=true
     fi
 fi
 [[ "$IMAGE" =~ ^[a-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail "Invalid image reference"
@@ -140,12 +143,21 @@ if [[ -n "${GHCR_USER:-}" ]]; then
     printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin > /dev/null
 fi
 info "Pulling $IMAGE"
-if ! docker pull "$IMAGE"; then
-    if [[ "$auto_selected" != true ]]; then fail "Image pull failed; running service was kept"; fi
-    IMAGE="$DEFAULT_IMAGE_REPO:$DEFAULT_IMAGE_TAG"
-    [[ "$IMAGE" =~ ^[a-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail "Invalid fallback image reference"
-    info "Optimized image unavailable; pulling $IMAGE"
-    docker pull "$IMAGE" || fail "Image pull failed; running service was kept"
+docker pull "$IMAGE" || fail "Image pull failed; running service was kept"
+if [[ "$try_v3" == true ]]; then
+    # Generic and v3 tags can advance separately. Never let a successful
+    # pull of an older optimized tag override the requested release.
+    optimized_image="$IMAGE-amd64-v3"
+    if ! revision="$(image_revision "$IMAGE")" || [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+        info "Generic revision unavailable, using $IMAGE"
+    elif ! docker pull "$optimized_image"; then
+        info "Optimized image unavailable, using $IMAGE"
+    elif optimized_revision="$(image_revision "$optimized_image")" && [[ "$optimized_revision" == "$revision" ]]; then
+        IMAGE="$optimized_image"
+        info "Selected $IMAGE at revision $revision"
+    else
+        info "Optimized revision missing or different, using $IMAGE at revision $revision"
+    fi
 fi
 
 if [[ -f "$CONFIG_FILE" ]]; then
