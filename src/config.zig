@@ -108,8 +108,12 @@ pub const Config = struct {
         return @as(u64, raw.max_connections) * 2 * raw.relay_buffer_bytes + @as(u64, raw.max_handshakes) * stageBytes(raw);
     }
 
+    pub fn stageHeadroom(raw: Raw) usize {
+        return if (raw.fallback_proxy_protocol == 2) @import("proxy_protocol.zig").max_header_bytes else 0;
+    }
+
     pub fn stageBytes(raw: Raw) usize {
-        return hello_bytes + @as(usize, if (raw.fallback_proxy_protocol == 2) @import("proxy_protocol.zig").max_header_bytes else 0);
+        return hello_bytes + stageHeadroom(raw);
     }
 };
 

@@ -184,7 +184,7 @@ pub const Connection = struct {
     }
 
     fn inspect(self: *Connection, io: anytype, config: *const Config, now: u64, counts: *Counters) void {
-        const stage = self.stage.?;
+        const stage = self.stage.?[Config.stageHeadroom(config.raw.value)..];
         const inspect_limit = @min(stage.len, hello.max_wire_bytes);
         var calls: usize = 0;
         while (calls < 64) : (calls += 1) {
@@ -239,9 +239,12 @@ pub const Connection = struct {
     fn startBackend(self: *Connection, io: anytype, config: *const Config, endpoint: config_mod.Address, fallback: bool, now: u64, counts: *Counters) void {
         self.fallback = fallback;
         counts.routed +%= 1;
-        if (fallback) {
-            counts.fallback_routed +%= 1;
-            if (config.raw.value.fallback_proxy_protocol == 2) {
+        if (fallback) counts.fallback_routed +%= 1;
+
+        // Keep the received prefix in place and skip any unused header space.
+        var prefix_start = Config.stageHeadroom(config.raw.value);
+        if (prefix_start != 0) {
+            if (fallback) {
                 var header: [proxy_protocol.max_header_bytes]u8 = undefined;
                 const n = switch (io.prepareProxyHeader(self.client, &header)) {
                     .ok => |n| n,
@@ -255,13 +258,13 @@ pub const Connection = struct {
                         return;
                     },
                 };
-                const stage = self.stage.?;
-                std.debug.assert(stage.len - self.stage_len >= n);
-                @memmove(stage[n..][0..self.stage_len], stage[0..self.stage_len]);
-                @memcpy(stage[0..n], header[0..n]);
+                std.debug.assert(n <= prefix_start);
+                prefix_start -= n;
+                @memcpy(self.stage.?[prefix_start..][0..n], header[0..n]);
                 self.stage_len += n;
                 self.proxy_header_remaining = n;
             }
+            self.stage = self.stage.?[prefix_start..];
         }
         const connecting = switch (io.startConnect(endpoint)) {
             .ok => |connecting| connecting,

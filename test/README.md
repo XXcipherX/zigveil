@@ -38,7 +38,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Hostname backends | Mandatory port, URLs rejected, startup resolution, IPv4 preference/IPv6-only selection, failure cleanup and resolved self-target validation |
 | Self targets | Exact/wildcard-loopback and mapped aliases in routes/fallback; other ports, remote peers and V6ONLY family independence |
 | Accept errors | Production raw-result decoder: interrupted, empty, per-connection, resource-pressure and fatal outcomes |
-| Preservation | Hello plus coalesced tail, maximum prefix sent through small relay rings |
+| Preservation | Hello plus coalesced tail, maximum prefix sent through small relay rings, unchanged receive address of the 65536-byte prefix after IPv4 and IPv6 PROXY v2 preparation |
 | Partial I/O and pressure | Short sends in both directions, full ring suppressing source reads, resume |
 | Adaptive direction selection | Bulk/short traffic in both orientations, independent activation and deactivation, later bulk reactivation, simultaneous bulk with EAGAIN/partial sends, exact bytes/FINs and unchanged Direction layout with splice enabled or disabled |
 | EOF and FIN | Both half-close orders, drain before FIN/ENOTCONN, opposite buffered data, no repeated shutdown |

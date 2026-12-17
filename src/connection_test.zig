@@ -13,6 +13,7 @@ const FakePipe = struct { data: [65536]u8 = undefined, len: usize = 0 };
 const Endpoint = struct {
     input: []const u8 = "",
     offset: usize = 0,
+    first_read: ?[*]u8 = null,
     output: [327680]u8 = undefined,
     length: usize = 0,
     max_read: usize = 65536,
@@ -67,6 +68,7 @@ const Fake = struct {
         if (e.read_error) |err| return .{ .err = err };
         const n = @min(bytes.len, @min(e.max_read, e.input.len - e.offset));
         if (n == 0) return if (e.eof) .{ .ok = 0 } else .{ .err = .AGAIN };
+        if (e.first_read == null) e.first_read = bytes.ptr;
         @memcpy(bytes[0..n], e.input[e.offset..][0..n]);
         e.offset += n;
         return .{ .ok = n };
@@ -974,6 +976,7 @@ test "over-limit wire input uses only the bounded inspection prefix then the ord
         rig.drive(&config, 1);
         try std.testing.expectEqual(@as(usize, 65536), rig.io.client.offset);
         try std.testing.expectEqual(65536 + header_bytes, rig.conn.stage_len);
+        try std.testing.expectEqual(rig.io.client.first_read.?, rig.conn.stage.?.ptr + header_bytes);
         try std.testing.expectEqual(@as(u64, 1), rig.counts.invalid_client_hello);
         rig.io.backend.blocked = false;
         rig.drive(&config, 4);

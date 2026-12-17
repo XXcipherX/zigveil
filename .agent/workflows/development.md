@@ -43,6 +43,12 @@ Full Linux validation explicitly selects amd64/arm64 baseline and amd64
 x86_64_v3, matching production image profiles. Pass the matrix CPU to every build,
 test, fuzz and optional benchmark-tool build. The default ordinary build is baseline.
 Native images cover fast/safe on amd64/arm64 and amd64-v3; builds also verify PIE.
+
+Linux CI caches the official Zig archive by release, host architecture and pinned
+SHA-256. Both amd64 profiles use the same archive. Verify it before extraction
+and download from ziglang.org on a cache miss or checksum mismatch. The 30-minute
+Linux job limit allows for a slow download followed by a cold build.
+
 Linux CI caches local/global Zig compilation artifacts by compiler release, runner
 OS, architecture and CPU. Per-commit keys can restore earlier compatible entries;
 Zig validates source/options dependencies. Cache misses must build normally.
@@ -111,7 +117,9 @@ sanitizer background thread. Normal builds retain strict serving-thread counts.
    expiry, exact prefix debt, no connect failover and timer-driven fd reconciliation.
    Fallback PROXY v2 also needs independent binary/header checks, real accepted
    endpoints, partial header/prefix writes, pooled reuse, metadata failure, real TLS
-   after preamble consumption and zero queries/header on ordinary routes.
+   after preamble consumption and zero queries/header on ordinary routes. For both
+   header sizes, check that the first client byte in the pending send slice still
+   has the address passed to the first successful recv.
 7. Check the actual workflow result for the final commit. Report which checks ran
    and any limits; absence of execution is not a passing test result.
 

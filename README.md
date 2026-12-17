@@ -62,8 +62,10 @@ deterministic unit tests in all three modes, runs parser mutations with safety
 checks, exercises real Linux sockets in debug and fast, and smoke-tests the benchmark
 tools on native runners with amd64/arm64 baseline and amd64 `x86_64_v3` CPU settings.
 It also exercises fast/safe Docker images for amd64, arm64 and
-amd64-v3, checks PIE and verifies the Compose installer/update flow. Zig is fetched from its official release with
-a pinned SHA-256 checksum.
+amd64-v3, checks PIE and verifies the Compose installer/update flow. Linux CI
+caches the official Zig release archive and verifies its pinned SHA-256 checksum
+before every extraction.
+
 Changes limited to the root guides and Markdown under `docs/`, `.agent/`, or the
 benchmark/test README files use a short documentation-only path. The **CI result**
 job states which verification ran; code, configuration, tests, build and workflow
@@ -301,11 +303,11 @@ endpoints with only one mapped address retain IPv6. Unsupported/mixed native
 families close instead of fabricating metadata. Query failures retain exact socket
 errno accounting and close before opening a backend.
 
-Only PP-enabled fallback queries these endpoints and prepends the bounded header
-to reserved staging. Existing prefix offsets handle partial sends and EAGAIN;
-later data and FIN cannot overtake the header/prefix. Reverse traffic remains
-independent. TLS is still terminated by the backend, never Zigveil. `--check`
-reports fallback availability, PROXY version and the resulting buffer reservation.
+Only fallback with PROXY v2 enabled queries these endpoints. Zigveil writes the
+header into reserved space immediately before the client bytes without moving
+them. Partial sends and EAGAIN preserve the order of the header, client data
+and FIN. Reverse traffic remains independent. The backend still terminates TLS.
+`--check` reports fallback availability, PROXY version and buffer reservation.
 
 ## Docker image
 

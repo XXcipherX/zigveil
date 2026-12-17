@@ -75,7 +75,8 @@ jobs:
             zig_arch: x86_64
             zig_sha: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    # Allow for a slow Zig download and a cold build in the same job.
+    timeout-minutes: 30
     env:
       ZIGVEIL_CPU: ${{ matrix.cpu }}
     steps:
@@ -89,6 +90,11 @@ jobs:
           key: zig-${{ env.ZIG_VERSION }}-v1-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.cpu }}-${{ github.sha }}
           restore-keys: |
             zig-${{ env.ZIG_VERSION }}-v1-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.cpu }}-
+      - name: Cache official Zig release archive
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/zig.tar.xz
+          key: zig-release-${{ env.ZIG_VERSION }}-${{ matrix.zig_arch }}-${{ matrix.zig_sha }}
       - name: Zig ${{ env.ZIG_VERSION }} from the official release (verified SHA-256)
         id: zig
         shell: bash
@@ -98,10 +104,13 @@ jobs:
         run: |
           set -euo pipefail
           dist="zig-${ZIG_ARCH}-linux-${ZIG_VERSION}"
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/zig.tar.xz" \
-            "https://ziglang.org/download/$ZIG_VERSION/$dist.tar.xz"
-          echo "$ZIG_SHA  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          if [[ ! -f "$archive" ]] || ! sha256sum --check <<< "$ZIG_SHA  $archive"; then
+            curl --fail --location --retry 3 --output "$archive" \
+              "https://ziglang.org/download/$ZIG_VERSION/$dist.tar.xz"
+            sha256sum --check <<< "$ZIG_SHA  $archive"
+          fi
+          tar -xf "$archive" -C "$RUNNER_TEMP"
           test "$("$RUNNER_TEMP/$dist/zig" version)" = "$ZIG_VERSION"
           "$RUNNER_TEMP/$dist/zig" version
           echo "$RUNNER_TEMP/$dist" >> "$GITHUB_PATH"
