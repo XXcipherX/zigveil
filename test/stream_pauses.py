@@ -72,14 +72,18 @@ def receive(sock, sent, case):
     return rows
 
 
-def run(label, binary, case):
+def run(label, binary, case, ring=65536, probe=None):
     _, count, size, period, _, rcvbuf = case
     sent = []
+    source = []
+    extra = 0
 
     def stream(sock):
         sock.settimeout(90)
         check(it.exact(sock, len(HELLO)) == HELLO, "wrong ClientHello")
         due = CLOCK() + 0.1
+        if probe:
+            source.append((sock, due))
         for i in range(count):
             time.sleep(max(0, due - CLOCK()))
             record = dict(due=due, started=CLOCK())
@@ -93,19 +97,22 @@ def run(label, binary, case):
     with it.Origin(stream) as origin:
         if binary:
             it.BINARY = binary
-        daemon = (it.Daemon(origin.address, workers=1, relay_buffer_bytes=65536,
+        daemon = (it.Daemon(origin.address, workers=1, relay_buffer_bytes=ring,
                             stats_interval_ms=30000) if binary else contextlib.nullcontext())
         with daemon as proxy:
             initial = pipe_fds(proxy) if proxy else 0
             with socket.socket() as client:
                 client.settimeout(90)
-                client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
-                actual_rcvbuf = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+                if rcvbuf is not None:
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
                 # The isolated qdisc caps packets to this address only.
                 client.bind(("127.0.0.2", 0))
                 client.connect(("127.0.0.1", proxy.port if proxy else origin.port))
+                actual_rcvbuf = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
                 client.sendall(HELLO)
-                rows = receive(client, sent, case)
+                observer = probe.observe(client, source) if probe else contextlib.nullcontext()
+                with observer:
+                    rows = receive(client, sent, case)
                 client.shutdown(socket.SHUT_WR)
                 check(client.recv(1) == b"", "trailing bytes")
             if proxy:
@@ -116,9 +123,12 @@ def run(label, binary, case):
                 check(counts["bytes_client_to_backend"] == len(HELLO), counts)
                 # Only the download can qualify. The owner retains both pipes after FIN.
                 extra = pipe_fds(proxy) - initial
-                check(extra == (4 if label == "splice" else 0), f"{label}: extra pipe fds {extra}")
+                eligible = label == "splice" and ring >= 16384
+                check(extra == (4 if eligible else 0), f"{label}: extra pipe fds {extra}")
+                if probe:
+                    probe.metrics = [e for e in proxy.events() if e.get("event") == "dataplane"][-1]
     for row, record in zip(rows, sent, strict=True):
-        row.update(send_ms=record["send_ms"],
+        row.update(pipe_fds=extra, send_ms=record["send_ms"],
                    source_late_ms=(record["started"] - record["due"]) * 1000)
     return rows, actual_rcvbuf
 

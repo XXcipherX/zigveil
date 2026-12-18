@@ -192,7 +192,7 @@ ordinary builds and keep the production stats schema intact.
 
 ## Downstream stream pauses
 
-The diagnostic branch compares two production amd64 baseline builds with
+The initial stream comparison (CI #99) used two production amd64 baseline builds with
 Zig 0.17.1 in fast mode. Only `-Drelay_splice=true/false` changes. Each delay
 gets a separate runner. Both rates and all direct, splice, buffered, buffered,
 splice runs for that delay share the runner. Compare the variants within each
@@ -228,3 +228,37 @@ planned start and `overdue_ms` measures lateness beyond the next planned start.
 These observations include TCP and scheduling effects. Percentiles use nearest
 rank and can equal the maximum for small samples. Timing is descriptive, with
 no fixed stall threshold. Socket timeouts guard against hung tests.
+
+## Relay backpressure
+
+On `codex/stream-pauses`, `test/backpressure.py` reuses the downstream test
+with 20, 40 and 80 ms one-way delay per leg. Only delivery to the client is
+capped, at 24 Mbit/s. Every fresh connection receives three 4 MiB bursts
+spaced two seconds apart (16.78 Mbit/s offered). This keeps the scheduled
+load below the cap. The test checks content, FIN, counters and pipe activation.
+
+Within each delay the same runner crosses three client receive settings
+(Linux defaults, 64 KiB and 1 MiB requested before connect) with zero or
+200 ms of reader sleep after the first read of each burst. Each combination
+gets a direct control and two production passes over 4, 8, 16, 32 and 64 KiB
+relay rings. The second pass reverses ring and binary order. Both binaries
+use fast amd64 baseline and one worker. Below 16 KiB the splice-enabled build
+cannot reach its activation threshold. At larger sizes the pipe capacity
+also follows the ring size. Use the buffered control to isolate ring size.
+
+A separate replay uses the same builds with `-Ddataplane_metrics=true` and
+one pass per case. Only these replays sample TCP. Compare production timings
+separately. Each artifact includes environment, log summaries and JSONL with
+one record per connection. `goodput_mbps` includes the time from the first
+scheduled burst to final delivery. `bursts_raw` preserves individual timings.
+Use `dataplane` for full-ring events, read pauses, blocked writes, pipe
+spills and actual spliced bytes. These counters cover the whole connection.
+
+The diagnostic `tcp` series samples the endpoints about every 25 ms from
+the first scheduled send. Linux TCP_INFO gives the client's local advertised
+window and the peer window seen by the origin (Zigveil's receive window in
+proxied runs). Both are in bytes. SO_RCVBUF is a separate socket memory
+setting. The series includes unread client bytes, unsent origin bytes and
+cumulative origin time limited by the receive window or send buffer. One zero-window
+episode can span multiple samples. Brief events
+between samples can be missed. No fixed pause threshold determines success.
