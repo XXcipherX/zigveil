@@ -189,3 +189,28 @@ accounting and idle fd ownership. The v3 job exercises both production profiles
 in a short AB/BA smoke run. CI checks the shared splice default and
 the `-Drelay_splice=false` buffered control. Diagnostic counters compile out of
 ordinary builds and keep the production stats schema intact.
+
+## Downstream stream pauses
+
+The diagnostic branch runs `test/stream_pauses.py` on a single amd64 runner.
+It builds the same production fast baseline twice with Zig 0.17.1, changing
+only `-Drelay_splice=true/false`. Each profile runs a direct control, then
+splice, buffered, buffered, splice. The second profile uses a private network
+namespace with 8 ms of loopback delay per traversal. Direct uses one TCP leg,
+Zigveil two. Compare the paired variants within each profile.
+
+Each connection carries a ClientHello and 90 MiB downstream. The first 30 s
+schedule 256 KiB every 250 ms. The next 30 s schedule 4 MiB every 2 s with a
+200 ms reader pause after each first read. Both variants use one worker, the
+same 64 KiB rings and periodic stats. Check byte order, FIN, counters and the
+two retained pipes (four descriptors) only for splice. This checks pipe
+activation without instrumenting production. It cannot count spliced bytes.
+
+The artifact contains per-burst JSONL in milliseconds and runner metadata.
+`raw_gap_ms` includes source silence and client pauses. `wait_ms` is the
+longest single receive wait after the burst starts, excluding deliberate sleeps.
+`first_ms` and `completion_ms` start at the actual origin send attempt.
+`source_late_ms` measures send schedule slippage, `send_ms` includes blocked
+sends and `late` marks a missed delivery period. A first-byte delay or receive
+wait of at least two seconds fails the profile after both pairs. These are
+end-to-end synthetic observations, including scheduling and TCP effects.

@@ -59,7 +59,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: amd64
+          - &amd64_baseline
+            arch: amd64
             cpu: baseline
             runner: ubuntu-26.04
             zig_arch: x86_64
@@ -90,12 +91,14 @@ jobs:
           key: zig-${{ env.ZIG_VERSION }}-v1-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.cpu }}-${{ github.sha }}
           restore-keys: |
             zig-${{ env.ZIG_VERSION }}-v1-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.cpu }}-
-      - name: Cache official Zig release archive
+      - &zig_archive
+        name: Cache official Zig release archive
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/zig.tar.xz
           key: zig-release-${{ env.ZIG_VERSION }}-${{ matrix.zig_arch }}-${{ matrix.zig_sha }}
-      - name: Zig ${{ env.ZIG_VERSION }} from the official release (verified SHA-256)
+      - &install_zig
+        name: Zig ${{ env.ZIG_VERSION }} from the official release (verified SHA-256)
         id: zig
         shell: bash
         env:
@@ -225,6 +228,56 @@ jobs:
           zig build test -Doptimize=safe -Dtsan=true -Dcpu=baseline
           zig build -Doptimize=safe -Dtsan=true -Dcpu=baseline --prefix "$RUNNER_TEMP/tsan"
           python3 test/workers.py --binary "$RUNNER_TEMP/tsan/bin/zigveil" --tsan
+  stream:
+    name: Paired stream pauses
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/stream-pauses'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    strategy:
+      matrix:
+        include:
+          - *amd64_baseline
+    steps:
+      - uses: actions/checkout@v7
+      - *zig_archive
+      - *install_zig
+      - name: Build both production variants with Zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/stream"
+          {
+            git rev-parse HEAD
+            zig version
+            uname -a
+            lscpu
+            for splice in true false; do
+              zig build -Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast \
+                -Drelay_splice="$splice" --prefix "$RUNNER_TEMP/$splice"
+              sha256sum "$RUNNER_TEMP/$splice/bin/zigveil"
+            done
+          } | tee "$RUNNER_TEMP/stream/environment.txt"
+      - name: Direct control and AB/BA on loopback
+        id: local
+        run: |
+          python3 test/stream_pauses.py --splice "$RUNNER_TEMP/true/bin/zigveil" \
+            --buffered "$RUNNER_TEMP/false/bin/zigveil" --output "$RUNNER_TEMP/stream/local.jsonl"
+      - name: Repeat with 8 ms per packet in a private loopback namespace
+        if: "!cancelled() && steps.local.outcome != 'skipped'"
+        run: |
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            tc qdisc add dev lo root netem delay 8ms
+            tc qdisc show dev lo
+            exec runuser -u "$SUDO_USER" -- "$@"
+          ' _ python3 test/stream_pauses.py --splice "$RUNNER_TEMP/true/bin/zigveil" \
+            --buffered "$RUNNER_TEMP/false/bin/zigveil" --output "$RUNNER_TEMP/stream/delayed.jsonl"
+      - name: Save per-burst observations and environment
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stream-pauses-${{ github.sha }}
+          path: ${{ runner.temp }}/stream
+          retention-days: 30
   docker:
     name: Docker ${{ matrix.arch }} ${{ matrix.mode }}
     needs: changes
