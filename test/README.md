@@ -192,25 +192,39 @@ ordinary builds and keep the production stats schema intact.
 
 ## Downstream stream pauses
 
-The diagnostic branch runs `test/stream_pauses.py` on a single amd64 runner.
-It builds the same production fast baseline twice with Zig 0.17.1, changing
-only `-Drelay_splice=true/false`. Each profile runs a direct control, then
-splice, buffered, buffered, splice. The second profile uses a private network
-namespace with 8 ms of loopback delay per traversal. Direct uses one TCP leg,
-Zigveil two. Compare the paired variants within each profile.
+The diagnostic branch compares two production amd64 baseline builds with
+Zig 0.17.1 in fast mode. Only `-Drelay_splice=true/false` changes. Each delay
+gets a separate runner. Both rates and all direct, splice, buffered, buffered,
+splice runs for that delay share the runner. Compare the variants within each
+profile. The direct control uses one TCP leg and Zigveil uses two.
 
-Each connection carries a ClientHello and 90 MiB downstream. The first 30 s
-schedule 256 KiB every 250 ms. The next 30 s schedule 4 MiB every 2 s with a
-200 ms reader pause after each first read. Both variants use one worker, the
-same 64 KiB rings and periodic stats. Check byte order, FIN, counters and the
-two retained pipes (four descriptors) only for splice. This checks pipe
-activation without instrumenting production. It cannot count spliced bytes.
+In a private network namespace, netem adds 20, 40 or 80 ms one way per leg.
+Only traffic to the receiver (127.0.0.2) passes through the 8 or 24 Mbit/s
+rate limiter. Check the queue counters in the profile log. The configured
+rate is a ceiling. TCP windows, packet sizes and scheduling affect delivery.
 
-The artifact contains per-burst JSONL in milliseconds and runner metadata.
-`raw_gap_ms` includes source silence and client pauses. `wait_ms` is the
-longest single receive wait after the burst starts, excluding deliberate sleeps.
-`first_ms` and `completion_ms` start at the actual origin send attempt.
-`source_late_ms` measures send schedule slippage, `send_ms` includes blocked
-sends and `late` marks a missed delivery period. A first-byte delay or receive
-wait of at least two seconds fails the profile after both pairs. These are
-end-to-end synthetic observations, including scheduling and TCP effects.
+| Burst size | Count | Period | Reader pause per burst | Requested client SO_RCVBUF |
+| --- | ---: | ---: | ---: | ---: |
+| 256 KiB | 80 | 250 ms | 0 | 1 MiB |
+| 1 MiB | 20 | 1 s | 0 | 1 MiB |
+| 4 MiB | 5 | 4 s | 0 | 1 MiB |
+| 4 MiB under pressure | 6 | 2 s | 200 ms after first read | 64 KiB |
+
+The first three schedules offer the same 1 MiB/s (8.39 Mbit/s). The pressure
+case doubles this rate and uses the smaller receive window from the original
+experiment. At 8 Mbit/s the source intentionally outruns the configured cap.
+Each case starts a fresh connection. Zigveil always uses one worker and 64 KiB
+relay rings. The test checks byte order, FIN, counters and the two retained
+pipes (four descriptors) only for splice. This checks pipe activation without
+instrumenting production. It cannot count spliced bytes.
+
+Artifacts include runner metadata, the actual client receive buffer, per-burst
+JSONL and summary logs. Times are in milliseconds. `raw_gap_ms` includes source
+silence and client pauses. `wait_ms` is the longest receive wait after a burst
+starts, excluding deliberate sleeps. `first_ms` and `completion_ms` start at
+the actual send attempt. `source_late_ms` records schedule slippage and
+`send_ms` includes blocked sends. `scheduled_ms` measures delivery from the
+planned start and `overdue_ms` measures lateness beyond the next planned start.
+These observations include TCP and scheduling effects. Percentiles use nearest
+rank and can equal the maximum for small samples. Timing is descriptive, with
+no fixed stall threshold. Socket timeouts guard against hung tests.

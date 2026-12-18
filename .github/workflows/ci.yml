@@ -229,14 +229,18 @@ jobs:
           zig build -Doptimize=safe -Dtsan=true -Dcpu=baseline --prefix "$RUNNER_TEMP/tsan"
           python3 test/workers.py --binary "$RUNNER_TEMP/tsan/bin/zigveil" --tsan
   stream:
-    name: Paired stream pauses
+    name: Paired stream pauses (${{ matrix.delay }} ms)
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/stream-pauses'
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 65
     strategy:
+      fail-fast: false
       matrix:
+        delay: [20, 40, 80]
         include:
           - *amd64_baseline
+    env:
+      DELAY_MS: ${{ matrix.delay }}
     steps:
       - uses: actions/checkout@v7
       - *zig_archive
@@ -256,26 +260,32 @@ jobs:
               sha256sum "$RUNNER_TEMP/$splice/bin/zigveil"
             done
           } | tee "$RUNNER_TEMP/stream/environment.txt"
-      - name: Direct control and AB/BA on loopback
-        id: local
+      - name: Compare both download caps in isolated network namespaces
         run: |
-          python3 test/stream_pauses.py --splice "$RUNNER_TEMP/true/bin/zigveil" \
-            --buffered "$RUNNER_TEMP/false/bin/zigveil" --output "$RUNNER_TEMP/stream/local.jsonl"
-      - name: Repeat with 8 ms per packet in a private loopback namespace
-        if: "!cancelled() && steps.local.outcome != 'skipped'"
-        run: |
-          sudo unshare --net bash -euc '
-            ip link set lo up
-            tc qdisc add dev lo root netem delay 8ms
-            tc qdisc show dev lo
-            exec runuser -u "$SUDO_USER" -- "$@"
-          ' _ python3 test/stream_pauses.py --splice "$RUNNER_TEMP/true/bin/zigveil" \
-            --buffered "$RUNNER_TEMP/false/bin/zigveil" --output "$RUNNER_TEMP/stream/delayed.jsonl"
+          set -euo pipefail
+          for rate in 8 24; do
+            profile="delay-$DELAY_MS-rate-$rate"
+            sudo unshare --net bash -euc '
+              ip link set lo up
+              # Both TCP legs see the delay. Only packets to the receiver
+              # use the rate-limited queue, so each byte is charged once.
+              tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+              tc qdisc add dev lo parent 1:1 handle 10: netem delay "$1"ms
+              tc qdisc add dev lo parent 1:2 handle 20: netem delay "$1"ms rate "$2"mbit
+              tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dst 127.0.0.2/32 flowid 1:2
+              shift 2
+              tc qdisc show dev lo
+              runuser -u "$SUDO_USER" -- "$@"
+              tc -s qdisc show dev lo
+            ' _ "$DELAY_MS" "$rate" python3 test/stream_pauses.py \
+              --splice "$RUNNER_TEMP/true/bin/zigveil" --buffered "$RUNNER_TEMP/false/bin/zigveil" \
+              --output "$RUNNER_TEMP/stream/$profile.jsonl" | tee "$RUNNER_TEMP/stream/$profile.log"
+          done
       - name: Save per-burst observations and environment
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: stream-pauses-${{ github.sha }}
+          name: stream-pauses-${{ matrix.delay }}ms-${{ github.sha }}
           path: ${{ runner.temp }}/stream
           retention-days: 30
   docker:

@@ -7,17 +7,23 @@ import math
 import os
 import random
 import socket
+import statistics
 import time
 from pathlib import Path
 
 import integration as it
 
 
-# (phase, burst count, bytes per burst, period in seconds, deliberate reader pause)
-PHASES = [("paced", 120, 256 * 1024, 0.25, 0), ("pressure", 15, 4 * 1024 * 1024, 2, 0.20)]
-SCHEDULE = [(name, size, period, pause) for name, count, size, period, pause in PHASES
-            for _ in range(count)]
-DATA = memoryview(random.Random(97).randbytes(max(s[1] for s in SCHEDULE) + len(SCHEDULE)))
+# Each phase gets a fresh connection so backlog cannot bias the next size.
+# name, count, bytes, period (s), reader pause (s), requested client SO_RCVBUF
+MIB = 1024 * 1024
+PHASES = [
+    ("256k", 80, MIB // 4, 0.25, 0, MIB),
+    ("1m", 20, MIB, 1, 0, MIB),
+    ("4m", 5, 4 * MIB, 4, 0, MIB),
+    ("pressure", 6, 4 * MIB, 2, 0.20, 65536),
+]
+DATA = memoryview(random.Random(97).randbytes(max(p[2] + p[1] for p in PHASES)))
 HELLO = it.hello()
 CLOCK = time.monotonic
 
@@ -32,10 +38,11 @@ def pipe_fds(proxy):
                for fd in Path(f"/proc/{proxy.process.pid}/fd").iterdir())
 
 
-def receive(sock, sent):
+def receive(sock, sent, case):
+    phase, count, size, period, pause, _ = case
     rows = []
     previous = None
-    for i, (phase, size, period, pause) in enumerate(SCHEDULE):
+    for i in range(count):
         body = bytearray()
         longest_wait = longest_gap = 0.0
         while len(body) < size:
@@ -59,18 +66,21 @@ def receive(sock, sent):
         rows.append(dict(phase=phase, burst=i, bytes=size, first_ms=(first - started) * 1000,
                          completion_ms=(now - started) * 1000, wait_ms=longest_wait * 1000,
                          raw_gap_ms=longest_gap * 1000,
+                         scheduled_ms=(now - sent[i]["due"]) * 1000,
+                         overdue_ms=max(0, now - (sent[i]["due"] + period)) * 1000,
                          late=now > sent[i]["due"] + period))
     return rows
 
 
-def run(label, binary):
+def run(label, binary, case):
+    _, count, size, period, _, rcvbuf = case
     sent = []
 
     def stream(sock):
-        sock.settimeout(10)
+        sock.settimeout(90)
         check(it.exact(sock, len(HELLO)) == HELLO, "wrong ClientHello")
         due = CLOCK() + 0.1
-        for i, (_, size, period, _) in enumerate(SCHEDULE):
+        for i in range(count):
             time.sleep(max(0, due - CLOCK()))
             record = dict(due=due, started=CLOCK())
             sent.append(record)
@@ -88,11 +98,14 @@ def run(label, binary):
         with daemon as proxy:
             initial = pipe_fds(proxy) if proxy else 0
             with socket.socket() as client:
-                client.settimeout(10)
-                client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+                client.settimeout(90)
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                actual_rcvbuf = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+                # The isolated qdisc caps packets to this address only.
+                client.bind(("127.0.0.2", 0))
                 client.connect(("127.0.0.1", proxy.port if proxy else origin.port))
                 client.sendall(HELLO)
-                rows = receive(client, sent)
+                rows = receive(client, sent, case)
                 client.shutdown(socket.SHUT_WR)
                 check(client.recv(1) == b"", "trailing bytes")
             if proxy:
@@ -107,16 +120,20 @@ def run(label, binary):
     for row, record in zip(rows, sent, strict=True):
         row.update(send_ms=record["send_ms"],
                    source_late_ms=(record["started"] - record["due"]) * 1000)
-    return rows
+    return rows, actual_rcvbuf
 
 
 def summarize(rows):
-    waits = sorted(r["wait_ms"] for r in rows)
     maxima = {f"max_{key}": round(max(r[key] for r in rows), 3)
-              for key in ("wait_ms", "raw_gap_ms", "first_ms", "completion_ms", "send_ms", "source_late_ms")}
-    return dict(**maxima, p99_wait_ms=round(waits[math.ceil(0.99 * len(waits)) - 1], 3),
-                late=sum(r["late"] for r in rows), bursts=len(rows),
-                stalls=sum(max(r["wait_ms"], r["first_ms"]) >= 2000 for r in rows))
+              for key in ("wait_ms", "raw_gap_ms", "first_ms", "completion_ms", "send_ms",
+                          "source_late_ms", "scheduled_ms", "overdue_ms")}
+    stats = dict(**maxima, late=sum(r["late"] for r in rows), bursts=len(rows))
+    for key in ("wait_ms", "first_ms", "completion_ms", "scheduled_ms"):
+        values = sorted(r[key] for r in rows)
+        stats[f"median_{key}"] = round(statistics.median(values), 3)
+        stats[f"p95_{key}"] = round(values[math.ceil(0.95 * len(values)) - 1], 3)
+        stats[f"p99_{key}"] = round(values[math.ceil(0.99 * len(values)) - 1], 3)
+    return stats
 
 
 def main():
@@ -125,21 +142,18 @@ def main():
     parser.add_argument("--buffered", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    failures = []
     with args.output.open("w") as out:
-        for index, label in enumerate(("direct", "splice", "buffered", "buffered", "splice")):
-            print(f"Starting {index} {label}", flush=True)
-            rows = run(label, getattr(args, label, None))
-            for row in rows:
-                print(json.dumps(dict(run=index, mode=label, **row)), file=out)
-            out.flush()
-            for phase, *_ in PHASES:
-                stats = summarize([r for r in rows if r["phase"] == phase])
-                result = dict(profile=args.output.stem, run=index, mode=label, phase=phase, **stats)
-                print("STREAM " + json.dumps(result), flush=True)
-                if stats["stalls"]:
-                    failures.append(result)
-    check(not failures, failures)
+        for case in PHASES:
+            phase, _, _, period, pause, _ = case
+            for index, label in enumerate(("direct", "splice", "buffered", "buffered", "splice")):
+                print(f"Starting {phase} {index} {label}", flush=True)
+                rows, actual = run(label, getattr(args, label, None), case)
+                meta = dict(profile=args.output.stem, run=index, mode=label, rcvbuf=actual,
+                            period_ms=period * 1000, reader_pause_ms=pause * 1000)
+                for row in rows:
+                    print(json.dumps(dict(**meta, **row)), file=out)
+                out.flush()
+                print("STREAM " + json.dumps(dict(**meta, phase=phase, **summarize(rows))), flush=True)
 
 
 if __name__ == "__main__":
