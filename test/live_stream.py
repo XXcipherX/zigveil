@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare three TCP relays on identical scheduled media and two independent links."""
+"""Compare TCP relays on identical scheduled media and two independent links."""
 import argparse
 import contextlib
 import json
@@ -90,9 +90,16 @@ def disturb(args, start, stop):
 
 @contextlib.contextmanager
 def relay(args):
-    control = args.mode == "haproxy"
     config = args.out / "relay.conf"
-    if control:
+    if args.mode == "xray":
+        # Xray occupies only the middle host and forwards the same opaque stream.
+        config = args.out / "relay.json"
+        inbound = dict(listen=FRONT[0], port=FRONT[1], protocol="dokodemo-door",
+                       settings=dict(network="tcp", address=BACK[0], port=BACK[1]))
+        config.write_text(json.dumps(dict(log=dict(loglevel="warning"), inbounds=[inbound],
+                                          outbounds=[dict(protocol="freedom", settings={})])))
+        command = [str(args.builds / "xray"), "run", "-c", str(config)]
+    elif args.mode == "haproxy":
         config.write_text("""global
     nbthread 1
 defaults
@@ -132,7 +139,7 @@ listen stream
             check(proc.poll() is None, log.read_text())
         finally:
             if proc.poll() is None:
-                proc.send_signal(signal.SIGUSR1 if control else signal.SIGTERM)
+                proc.send_signal(signal.SIGUSR1 if args.mode == "haproxy" else signal.SIGTERM)
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
@@ -200,11 +207,13 @@ def transfer(args, proc, diag, viewer, origin):
                 for worker in (probe, changes, sender):
                     if worker.done():
                         worker.result()
-            check(viewer.recv(1) == b"", "unexpected extra data")
-            viewer.shutdown(socket.SHUT_WR)
-            check(origin.recv(1) == b"", "unexpected upload")
         finally:
             stop.set()
+        # The complete stream has been verified. Finish both directions without
+        # requiring an intermediary to forward a half-close before its peer.
+        viewer.shutdown(socket.SHUT_WR)
+        check(viewer.recv(1) == b"", "unexpected extra data")
+        check(origin.recv(1) == b"", "unexpected upload")
     rows, events, observed = sender.result(), changes.result(), probe.result()
     check(len(rows) == len(sizes), "incomplete send")
     for row, at in zip(rows, arrivals, strict=True):
@@ -218,7 +227,8 @@ def transfer(args, proc, diag, viewer, origin):
                                      if i >= end and arrivals[i + 2] < limit and
                                      all(r["lag"] <= 1 for r in rows[i:i + 3])), None)
     players = {n: play(arrivals, n) for n in (1, 2, 4)}
-    result = dict(profile=args.profile, seed=args.seed, mode=args.mode, segments=len(rows),
+    result = dict(profile=args.profile, seed=args.seed, mode=args.mode, pair=args.pair,
+                  segments=len(rows),
                   payload=sum(sizes), events=events, **observed,
                   max_wait_ms=round(max(waits) * 1000, 2),
                   max_lag_s=round(max(r["lag"] for r in rows), 4),
@@ -235,7 +245,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--profile", choices=["clean", "jitter", "dip", *LOSS], required=True)
-    parser.add_argument("--mode", choices=["haproxy", "splice", "buffered", "splice-metrics",
+    parser.add_argument("--pair", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--mode", choices=["xray", "haproxy", "splice", "buffered", "splice-metrics",
                                             "buffered-metrics"], required=True)
     args = parser.parse_args()
     args.out.mkdir()
@@ -265,7 +276,7 @@ def main():
             check(it.exact(origin, len(HELLO)) == HELLO, "incorrect forwarded hello")
             result = transfer(args, proc, diag, viewer, origin)
     stats()
-    if args.mode != "haproxy":
+    if args.mode not in ("haproxy", "xray"):
         records = [json.loads(line) for line in (args.out / "relay.log").read_text().splitlines()
                    if line.startswith("{")]
         counts = [row for row in records if row["event"] == "stats"][-1]

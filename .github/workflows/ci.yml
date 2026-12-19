@@ -229,7 +229,7 @@ jobs:
           zig build -Doptimize=safe -Dtsan=true -Dcpu=baseline --prefix "$RUNNER_TEMP/tsan"
           python3 test/workers.py --binary "$RUNNER_TEMP/tsan/bin/zigveil" --tsan
   stream:
-    name: Live stream (${{ matrix.profile }}, seed ${{ matrix.seed }})
+    name: Zigveil vs Xray (${{ matrix.profile }}, seed ${{ matrix.seed }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/stream-pauses'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -243,16 +243,24 @@ jobs:
     env:
       PROFILE: ${{ matrix.profile }}
       SEED: ${{ matrix.seed }}
+      XRAY_TAG: v26.11.9
+      XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
     steps:
       - uses: actions/checkout@v7
       - *zig_archive
       - *install_zig
-      - name: Prepare the TCP control and build Zigveil with Zig ${{ env.ZIG_VERSION }}
+      - name: Verify Xray-core and build Zigveil with Zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/stream"
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends haproxy ethtool
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ethtool unzip
+          archive="$RUNNER_TEMP/Xray-linux-64.zip"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/XTLS/Xray-core/releases/download/$XRAY_TAG/Xray-linux-64.zip"
+          sha256sum --check <<< "$XRAY_SHA256  $archive"
+          unzip -p "$archive" xray > "$RUNNER_TEMP/xray"
+          chmod 755 "$RUNNER_TEMP/xray"
           {
             git rev-parse HEAD
             zig version
@@ -260,41 +268,36 @@ jobs:
             lscpu
             ip -V
             tc -V
-            haproxy -vv
+            "$RUNNER_TEMP/xray" version
+            sha256sum "$RUNNER_TEMP/xray"
+            getconf CLK_TCK
             python3 --version
             bash -n test/live_network.sh
             python3 -m py_compile test/live_stream.py test/live_probe.py
-            for mode in splice buffered; do
-              splice=false
-              if [[ $mode == splice ]]; then splice=true; fi
-              flags=(-Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast -Drelay_splice="$splice")
-              zig build "${flags[@]}" --prefix "$RUNNER_TEMP/$mode"
-              sha256sum "$RUNNER_TEMP/$mode/bin/zigveil"
-              if [[ $mode == splice && $SEED == 1 || $mode == buffered && $SEED == 2 ]]; then
-                zig build "${flags[@]}" -Ddataplane_metrics=true --prefix "$RUNNER_TEMP/$mode-metrics"
-                sha256sum "$RUNNER_TEMP/$mode-metrics/bin/zigveil"
-              fi
-            done
+            flags=(-Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast -Drelay_splice=true)
+            zig build "${flags[@]}" --prefix "$RUNNER_TEMP/splice"
+            zig build "${flags[@]}" -Ddataplane_metrics=true --prefix "$RUNNER_TEMP/splice-metrics"
+            sha256sum "$RUNNER_TEMP"/{splice,splice-metrics}/bin/zigveil
           } | tee "$RUNNER_TEMP/stream/environment.txt"
-      - name: Compare three relays then collect diagnostic counters separately
+      - name: Run matched TCP relays in both orders then replay Zigveil diagnostics
         run: |
           set -euo pipefail
-          modes=(splice haproxy buffered splice-metrics)
-          if [[ $SEED == 2 ]]; then modes=(buffered haproxy splice buffered-metrics); fi
+          trials=(1-splice 1-xray 2-xray 2-splice 0-splice-metrics)
+          if [[ $SEED == 2 ]]; then trials=(1-xray 1-splice 2-splice 2-xray 0-splice-metrics); fi
           failed=0
-          for mode in "${modes[@]}"; do
-            echo "Starting $PROFILE seed $SEED $mode"
+          for trial in "${trials[@]}"; do
+            echo "Starting $PROFILE seed $SEED $trial"
             sudo unshare --net --mount --propagation private bash test/live_network.sh \
-              --builds "$RUNNER_TEMP" --out "$RUNNER_TEMP/stream/$mode" \
-              --profile "$PROFILE" --seed "$SEED" --mode "$mode" 2>&1 |
-              tee "$RUNNER_TEMP/stream/$mode.txt" || failed=1
+              --builds "$RUNNER_TEMP" --out "$RUNNER_TEMP/stream/$trial" \
+              --profile "$PROFILE" --seed "$SEED" --pair "${trial%%-*}" --mode "${trial#*-}" 2>&1 |
+              tee "$RUNNER_TEMP/stream/$trial.txt" || failed=1
           done
           exit "$failed"
       - name: Save timelines, TCP queues and environment
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: live-${{ matrix.profile }}-${{ matrix.seed }}-${{ github.sha }}
+          name: xray-pair-${{ matrix.profile }}-${{ matrix.seed }}-${{ github.sha }}
           path: ${{ runner.temp }}/stream
           retention-days: 30
   docker:

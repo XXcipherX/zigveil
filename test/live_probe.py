@@ -1,5 +1,6 @@
 """Read-only timing and TCP observations for the isolated live stream jobs."""
 import json
+import os
 import signal
 import socket
 import struct
@@ -55,6 +56,13 @@ def relay_sockets(diag):
                 off += (length + 3) & ~3
 
 
+def process_cpu(task):
+    # /proc/PID/stat aggregates all threads, including exited threads.
+    # After the parenthesized comm, fields 14/15 are at offsets 11/12.
+    fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+
+
 def observe(stop, start, proc, diag, origin, viewer, folder, metrics):
     quota = Path("/sys/fs/cgroup/cpu.stat")
     task = Path(f"/proc/{proc.pid}")
@@ -80,17 +88,18 @@ def observe(stop, start, proc, diag, origin, viewer, folder, metrics):
                     if field in info:
                         key = f"{side}_{field}"
                         peaks[key] = max(peaks.get(key, 0), info[field])
-            cpu, wait, slices = map(int, (task / "schedstat").read_text().split()[:3])
+            cpu = process_cpu(task)
+            _, wait, slices = map(int, (task / "schedstat").read_text().split()[:3])
             if initial is None:
                 initial = cpu, wait
             if quota.is_file():
                 row["cgroup"] = {key: int(n) for key, n in
                                  (line.split() for line in quota.read_text().splitlines())
                                  if key in ("nr_throttled", "throttled_usec")}
-            row.update(t=t, cpu_ns=cpu, runqueue_ns=wait, timeslices=slices,
+            row.update(t=t, cpu_ns=cpu, leader_runqueue_ns=wait, leader_timeslices=slices,
                        rss_pages=int((task / "statm").read_text().split()[1]),
                        log_bytes=(folder / "relay.log").stat().st_size,
-                       wchan=(task / "wchan").read_text().strip())
+                       leader_wchan=(task / "wchan").read_text().strip())
             if metrics and t >= next_signal:
                 proc.send_signal(signal.SIGUSR1)
                 row["snapshot_requested"] = True
@@ -102,5 +111,5 @@ def observe(stop, start, proc, diag, origin, viewer, folder, metrics):
         raise RuntimeError("missing relay TCP observations")
     return dict(retrans=totals, peaks=peaks, paired_samples=both,
                 cpu_ms=round((cpu - initial[0]) / 1e6, 2),
-                runqueue_ms=round((wait - initial[1]) / 1e6, 2),
+                leader_runqueue_ms=round((wait - initial[1]) / 1e6, 2),
                 max_probe_gap_ms=round(peak_gap * 1000, 1))

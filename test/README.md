@@ -304,10 +304,19 @@ receivers, with FIFO children to avoid deliberate packet reordering.
 The viewer leg has 20 ms one-way delay and the backend leg 55 ms. A token
 bucket limits relay output toward the viewer to 18 Mbit/s.
 
-Each job compares the stock fast amd64 baseline (one worker, 64 KiB rings),
-the same build with splice disabled and one-thread HAProxy in TCP mode.
-Each profile gets two seeds on separate runners, reversing the order of
-the three relays. Compare within each seed. Different packetization can
+CI #103 compared Zigveil with and without splice against HAProxy. The
+current branch job pairs stock fast amd64 Zigveil (one worker, 64 KiB rings,
+splice enabled) with [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9).
+The runner checks the official Linux amd64 ZIP against its pinned SHA-256
+before extracting the executable. Xray uses a fixed TCP dokodemo-door
+inbound and freedom outbound with default runtime settings. Both relays
+forward the same opaque bytes to the same origin. Xray does not terminate
+VLESS or TLS in this test.
+
+Each profile gets two seeds on separate runners. On each runner, pairs 1
+and 2 reverse the relay order. Seed 1 starts with Zigveil, seed 2 with Xray.
+Compare within each pair, then check consistency across repeats and seeds.
+Each repeat uses the same media schedule for its seed. Packetization can
 change which bytes experience loss even with the same netem seed.
 
 | Profile | Change from the clean path |
@@ -322,7 +331,9 @@ One TCP connection per leg carries a synthetic ClientHello followed by
 180 one-second downstream segments. Each rate from 4 to 12 Mbit/s occurs
 20 times in a seeded shuffle. The clock starts after the origin receives
 the complete hello. The source keeps absolute deadlines even after a slow
-send. The test checks the bytes, both FINs and Zigveil's final counters.
+send. The test checks all bytes, EOF at each end and Zigveil's final counters. After the last
+segment the viewer finishes writing before checking EOF so the test does
+not depend on either relay propagating a half-close immediately.
 The model excludes actual Twitch, VLESS, adaptive bitrate and decoder work.
 
 Each player starts when 1, 2 or 4 full segments have arrived. An underrun
@@ -342,11 +353,13 @@ the following files per variant. No stream payload is stored.
 - `samples.jsonl` records TCP_INFO at all four sockets about every 100 ms.
   The relay's `back` and `front` sockets face the origin and viewer respectively.
   SOCK_DIAG supplies their queues. Check receive and send queues, not-yet-sent
-  bytes, RTT, retransmissions and window limits against CPU time, runnable
-  wait, process wait channel, RSS and log growth. Cgroup counters can include
-  other tasks. Snapshots can miss brief events and sockets after FIN.
-- A separate replay after the timing runs uses existing compile-time
-  dataplane metrics, splice with seed 1 and buffered with seed 2. Compare
-  each replay only with its matching fast run. SIGUSR1 requests roughly
-  one snapshot per second. Match requests and log byte offsets to cumulative
-  counters in `relay.log`. These observations cannot time individual syscalls.
+  bytes, RTT, retransmissions and window limits against CPU, RSS and log
+  growth. CPU covers the whole relay process (user and system ticks from
+  /proc/PID/stat, sampled during transfer, resolution given by CLK_TCK).
+  The leader's scheduling and wait channel fields describe only that thread.
+  Cgroup counters can include other tasks. Snapshots can miss brief events
+  and sockets after FIN.
+- Pair 0 is a separate Zigveil diagnostic replay for each seed. Exclude it
+  from paired timing comparisons. SIGUSR1 requests roughly one snapshot per
+  second. Match requests and log byte offsets to cumulative counters in
+  `relay.log`. These observations cannot time individual syscalls.
