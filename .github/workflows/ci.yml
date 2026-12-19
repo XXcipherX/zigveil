@@ -229,26 +229,33 @@ jobs:
           zig build -Doptimize=safe -Dtsan=true -Dcpu=baseline --prefix "$RUNNER_TEMP/tsan"
           python3 test/workers.py --binary "$RUNNER_TEMP/tsan/bin/zigveil" --tsan
   stream:
-    name: Relay backpressure (${{ matrix.delay }} ms)
+    name: Relay buffers (${{ matrix.delay }} ms, rx ${{ matrix.receiver }}, pause ${{ matrix.pause }} ms)
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/stream-pauses'
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        delay: [20, 40, 80]
+        # Start the longest profiles first. Each job keeps both orders and the replay.
+        delay: [80, 40, 20]
+        receiver: [limited, auto]
+        pause: [200, 0]
         include:
           - *amd64_baseline
     env:
       DELAY_MS: ${{ matrix.delay }}
+      RECEIVER: ${{ matrix.receiver }}
+      PAUSE_MS: ${{ matrix.pause }}
     steps:
       - uses: actions/checkout@v7
       - *zig_archive
       - *install_zig
-      - name: Build production and diagnostic pairs with Zig ${{ env.ZIG_VERSION }}
+      - name: Build controls and temporary buffer variants with Zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/stream"
+          python3 test/prepare_buffer_lab.py
+          git diff --exit-code -- src build.zig
           {
             git rev-parse HEAD
             zig version
@@ -261,16 +268,19 @@ jobs:
                 metrics=false
                 if [[ $mode == splice ]]; then splice=true; fi
                 if [[ $build == metrics ]]; then metrics=true; fi
-                zig build -Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast \
-                  -Drelay_splice="$splice" -Ddataplane_metrics="$metrics" --prefix "$prefix"
-                sha256sum "$prefix/bin/zigveil"
+                flags=(-Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast
+                       -Drelay_splice="$splice" -Ddataplane_metrics="$metrics")
+                zig build "${flags[@]}" --prefix "$prefix"
+                lab="$RUNNER_TEMP/lab/$build/$mode"
+                (cd "$RUNNER_TEMP/buffer-lab" && zig build "${flags[@]}" --prefix "$lab")
+                sha256sum "$prefix/bin/zigveil" "$lab/bin/zigveil"
               done
             done
           } | tee "$RUNNER_TEMP/stream/environment.txt"
-      - name: Sweep relay rings and client receive windows at 24 Mbit/s
+      - name: Compare relay rings and proxy socket buffers at 24 Mbit/s
         run: |
           set -euo pipefail
-          profile="delay-$DELAY_MS-rate-24"
+          profile="delay-$DELAY_MS-rate-24-$RECEIVER-pause-$PAUSE_MS"
           sudo unshare --net bash -euc '
             ip link set lo up
             # Apply the rate limit once, on delivery to the test client.
@@ -281,15 +291,17 @@ jobs:
             shift
             tc qdisc show dev lo
             cat /proc/sys/net/ipv4/tcp_rmem /proc/sys/net/ipv4/tcp_wmem /proc/sys/net/ipv4/tcp_moderate_rcvbuf
+            cat /proc/sys/fs/pipe-max-size
             runuser -u "$SUDO_USER" -- "$@"
             tc -s qdisc show dev lo
-          ' _ "$DELAY_MS" python3 test/backpressure.py --builds "$RUNNER_TEMP" \
+          ' _ "$DELAY_MS" python3 test/backpressure.py --buffers --builds "$RUNNER_TEMP" \
+            --receiver "$RECEIVER" --pause-ms "$PAUSE_MS" \
             --output "$RUNNER_TEMP/stream/$profile.jsonl" | tee "$RUNNER_TEMP/stream/$profile.log"
       - name: Save per-burst observations and environment
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: backpressure-${{ matrix.delay }}ms-${{ github.sha }}
+          name: socket-buffers-${{ matrix.delay }}ms-${{ matrix.receiver }}-pause${{ matrix.pause }}-${{ github.sha }}
           path: ${{ runner.temp }}/stream
           retention-days: 30
   docker:

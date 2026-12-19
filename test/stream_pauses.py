@@ -72,7 +72,7 @@ def receive(sock, sent, case):
     return rows
 
 
-def run(label, binary, case, ring=65536, probe=None):
+def run(label, binary, case, ring=65536, probe=None, lab=None):
     _, count, size, period, _, rcvbuf = case
     sent = []
     source = []
@@ -98,7 +98,7 @@ def run(label, binary, case, ring=65536, probe=None):
         if binary:
             it.BINARY = binary
         daemon = (it.Daemon(origin.address, workers=1, relay_buffer_bytes=ring,
-                            stats_interval_ms=30000) if binary else contextlib.nullcontext())
+                            stats_interval_ms=30000, **(lab or {})) if binary else contextlib.nullcontext())
         with daemon as proxy:
             initial = pipe_fds(proxy) if proxy else 0
             with socket.socket() as client:
@@ -125,6 +125,15 @@ def run(label, binary, case, ring=65536, probe=None):
                 extra = pipe_fds(proxy) - initial
                 eligible = label == "splice" and ring >= 16384
                 check(extra == (4 if eligible else 0), f"{label}: extra pipe fds {extra}")
+                if lab is not None:
+                    setup = {}
+                    for line in proxy.logs().splitlines():
+                        if line.startswith("LAB "):
+                            _, key, value = line.split()
+                            check(key not in setup and int(value) > 0, line)
+                            setup[key] = int(value)
+                    check(set(setup) == {"backend_rcvbuf", "client_sndbuf"}, setup)
+                    rows[0]["socket_setup"] = setup
                 if probe:
                     probe.metrics = [e for e in proxy.events() if e.get("event") == "dataplane"][-1]
     for row, record in zip(rows, sent, strict=True):

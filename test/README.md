@@ -231,7 +231,7 @@ no fixed stall threshold. Socket timeouts guard against hung tests.
 
 ## Relay backpressure
 
-On `codex/stream-pauses`, `test/backpressure.py` reuses the downstream test
+The original `test/backpressure.py` sweep (without `--buffers`) reuses the downstream test
 with 20, 40 and 80 ms one-way delay per leg. Only delivery to the client is
 capped, at 24 Mbit/s. Every fresh connection receives three 4 MiB bursts
 spaced two seconds apart (16.78 Mbit/s offered). This keeps the scheduled
@@ -262,3 +262,35 @@ setting. The series includes unread client bytes, unsent origin bytes and
 cumulative origin time limited by the receive window or send buffer. One zero-window
 episode can span multiple samples. Brief events
 between samples can be missed. No fixed pause threshold determines success.
+
+### Relay and socket buffer experiment
+
+The branch job on `codex/stream-pauses` now passes `--buffers`. It keeps
+the same downstream schedule, delays and cap. Clients use Linux defaults
+or request 64 KiB, with and without the reader pause. Each profile includes
+direct delivery and unchanged 64 KiB binaries with splice on and off.
+
+`test/prepare_buffer_lab.py` creates a disposable build tree in RUNNER_TEMP.
+Only that copy accepts larger rings and two experimental socket settings.
+Production config and the forwarding quota stay unchanged. Compare the
+untuned 64 KiB copy with the original first, then compare within the copy.
+
+- Compare 64, 128 and 256 KiB per direction. With splice enabled this also
+  changes pipe capacity. Buffered runs isolate ring size under Linux defaults.
+- At each size, splice trials request 1 MiB for Zigveil's backend SO_RCVBUF
+  before connect, its accepted client SO_SNDBUF, both or neither. Zero leaves
+  the option untouched. These options affect the download direction only.
+- `lab` is null for unchanged controls and direct delivery. Otherwise it gives
+  the requests in bytes. `socket_setup` records getsockopt at setup, including
+  any kernel limits or doubling. It does not measure subsequent autotuning.
+  `requested_rcvbuf` and `initial_rcvbuf` describe the separate test client.
+
+CI runs the 12 combinations of delay, client receive setting and reader
+pause as independent jobs. Each runner keeps all 35 fast cases (direct
+control plus both orders of 17 variants) and 18 diagnostic replays together.
+Compare variants within a job. Different profiles can use different hosts.
+Omit both `--receiver` and `--pause-ms` to cover all four profiles per delay
+in one invocation. Compare deadline misses, accumulated
+overdue time and waits in fast runs. Use the separate diagnostic replays to
+interpret backpressure, TCP windows and pipe usage. The 12 MiB synthetic
+flow does not model player buffering or establish a cause for a live stall.
