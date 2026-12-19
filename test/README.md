@@ -265,7 +265,7 @@ between samples can be missed. No fixed pause threshold determines success.
 
 ### Relay and socket buffer experiment
 
-The branch job on `codex/stream-pauses` now passes `--buffers`. It keeps
+The buffer experiment in CI #102 passed `--buffers`. It kept
 the same downstream schedule, delays and cap. Clients use Linux defaults
 or request 64 KiB, with and without the reader pause. Each profile includes
 direct delivery and unchanged 64 KiB binaries with splice on and off.
@@ -285,7 +285,7 @@ untuned 64 KiB copy with the original first, then compare within the copy.
   any kernel limits or doubling. It does not measure subsequent autotuning.
   `requested_rcvbuf` and `initial_rcvbuf` describe the separate test client.
 
-CI runs the 12 combinations of delay, client receive setting and reader
+CI #102 ran the 12 combinations of delay, client receive setting and reader
 pause as independent jobs. Each runner keeps all 35 fast cases (direct
 control plus both orders of 17 variants) and 18 diagnostic replays together.
 Compare variants within a job. Different profiles can use different hosts.
@@ -294,3 +294,59 @@ in one invocation. Compare deadline misses, accumulated
 overdue time and waits in fast runs. Use the separate diagnostic replays to
 interpret backpressure, TCP windows and pipe usage. The 12 MiB synthetic
 flow does not model player buffering or establish a cause for a live stall.
+
+## Live delivery comparison on codex/stream-pauses
+
+The branch job runs a client, one relay and an origin in separate Linux
+network namespaces. Two bridges connect them with 1500-byte veth pairs.
+Each run creates a fresh network. Netem sits on bridge ports facing the
+receivers, with FIFO children to avoid deliberate packet reordering.
+The viewer leg has 20 ms one-way delay and the backend leg 55 ms. A token
+bucket limits relay output toward the viewer to 18 Mbit/s.
+
+Each job compares the stock fast amd64 baseline (one worker, 64 KiB rings),
+the same build with splice disabled and one-thread HAProxy in TCP mode.
+Each profile gets two seeds on separate runners, reversing the order of
+the three relays. Compare within each seed. Different packetization can
+change which bytes experience loss even with the same netem seed.
+
+| Profile | Change from the clean path |
+| --- | --- |
+| clean | Fixed delays and rate |
+| jitter | Uniform delay variation of 5 ms on the viewer leg and 30 ms on the backend leg, both directions |
+| loss01, loss05, loss1 | Random 0.1%, 0.5%, 1% loss respectively, origin to relay at 40–52 s and relay to viewer at 110–122 s |
+| dip | Viewer delivery limited to 3 Mbit/s at 70–75 s and 145–150 s |
+| mixed | Jitter, 0.5% loss windows and both rate drops |
+
+One TCP connection per leg carries a synthetic ClientHello followed by
+180 one-second downstream segments. Each rate from 4 to 12 Mbit/s occurs
+20 times in a seeded shuffle. The clock starts after the origin receives
+the complete hello. The source keeps absolute deadlines even after a slow
+send. The test checks the bytes, both FINs and Zigveil's final counters.
+The model excludes actual Twitch, VLESS, adaptive bitrate and decoder work.
+
+Each player starts when 1, 2 or 4 full segments have arrived. An underrun
+delays playback until the missing segment arrives and shifts later playback
+deadlines. A segment arriving more than one second after its scheduled send
+counts as late independently of playback. Recovery measures the time from
+restoration to delivery of the first of three consecutive on-time segments
+scheduled after restoration. Null means no such sequence before the next
+disturbance or end. Use actual change times in the timeline.
+
+Each artifact includes versions, hashes, qdisc statistics, relay logs and
+the following files per variant. No stream payload is stored.
+
+- `timeline.json` contains scheduled indices, send times, segment arrivals,
+  maximum blocked reads excluding scheduled silence, changes and playback
+  stalls, all relative to the same monotonic clock in seconds.
+- `samples.jsonl` records TCP_INFO at all four sockets about every 100 ms.
+  The relay's `back` and `front` sockets face the origin and viewer respectively.
+  SOCK_DIAG supplies their queues. Check receive and send queues, not-yet-sent
+  bytes, RTT, retransmissions and window limits against CPU time, runnable
+  wait, process wait channel, RSS and log growth. Cgroup counters can include
+  other tasks. Snapshots can miss brief events and sockets after FIN.
+- A separate replay after the timing runs uses existing compile-time
+  dataplane metrics, splice with seed 1 and buffered with seed 2. Compare
+  each replay only with its matching fast run. SIGUSR1 requests roughly
+  one snapshot per second. Match requests and log byte offsets to cumulative
+  counters in `relay.log`. These observations cannot time individual syscalls.

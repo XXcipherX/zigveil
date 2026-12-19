@@ -229,79 +229,72 @@ jobs:
           zig build -Doptimize=safe -Dtsan=true -Dcpu=baseline --prefix "$RUNNER_TEMP/tsan"
           python3 test/workers.py --binary "$RUNNER_TEMP/tsan/bin/zigveil" --tsan
   stream:
-    name: Relay buffers (${{ matrix.delay }} ms, rx ${{ matrix.receiver }}, pause ${{ matrix.pause }} ms)
+    name: Live stream (${{ matrix.profile }}, seed ${{ matrix.seed }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/stream-pauses'
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Start the longest profiles first. Each job keeps both orders and the replay.
-        delay: [80, 40, 20]
-        receiver: [limited, auto]
-        pause: [200, 0]
+        profile: [mixed, loss1, loss05, loss01, dip, jitter, clean]
+        seed: [1, 2]
         include:
           - *amd64_baseline
     env:
-      DELAY_MS: ${{ matrix.delay }}
-      RECEIVER: ${{ matrix.receiver }}
-      PAUSE_MS: ${{ matrix.pause }}
+      PROFILE: ${{ matrix.profile }}
+      SEED: ${{ matrix.seed }}
     steps:
       - uses: actions/checkout@v7
       - *zig_archive
       - *install_zig
-      - name: Build controls and temporary buffer variants with Zig ${{ env.ZIG_VERSION }}
+      - name: Prepare the TCP control and build Zigveil with Zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/stream"
-          python3 test/prepare_buffer_lab.py
-          git diff --exit-code -- src build.zig
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends haproxy ethtool
           {
             git rev-parse HEAD
             zig version
             uname -a
             lscpu
-            for build in fast metrics; do
-              for mode in splice buffered; do
-                prefix="$RUNNER_TEMP/$build/$mode"
-                splice=false
-                metrics=false
-                if [[ $mode == splice ]]; then splice=true; fi
-                if [[ $build == metrics ]]; then metrics=true; fi
-                flags=(-Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast
-                       -Drelay_splice="$splice" -Ddataplane_metrics="$metrics")
-                zig build "${flags[@]}" --prefix "$prefix"
-                lab="$RUNNER_TEMP/lab/$build/$mode"
-                (cd "$RUNNER_TEMP/buffer-lab" && zig build "${flags[@]}" --prefix "$lab")
-                sha256sum "$prefix/bin/zigveil" "$lab/bin/zigveil"
-              done
+            ip -V
+            tc -V
+            haproxy -vv
+            python3 --version
+            bash -n test/live_network.sh
+            python3 -m py_compile test/live_stream.py test/live_probe.py
+            for mode in splice buffered; do
+              splice=false
+              if [[ $mode == splice ]]; then splice=true; fi
+              flags=(-Dtarget=x86_64-linux -Dcpu=baseline -Doptimize=fast -Drelay_splice="$splice")
+              zig build "${flags[@]}" --prefix "$RUNNER_TEMP/$mode"
+              sha256sum "$RUNNER_TEMP/$mode/bin/zigveil"
+              if [[ $mode == splice && $SEED == 1 || $mode == buffered && $SEED == 2 ]]; then
+                zig build "${flags[@]}" -Ddataplane_metrics=true --prefix "$RUNNER_TEMP/$mode-metrics"
+                sha256sum "$RUNNER_TEMP/$mode-metrics/bin/zigveil"
+              fi
             done
           } | tee "$RUNNER_TEMP/stream/environment.txt"
-      - name: Compare relay rings and proxy socket buffers at 24 Mbit/s
+      - name: Compare three relays then collect diagnostic counters separately
         run: |
           set -euo pipefail
-          profile="delay-$DELAY_MS-rate-24-$RECEIVER-pause-$PAUSE_MS"
-          sudo unshare --net bash -euc '
-            ip link set lo up
-            # Apply the rate limit once, on delivery to the test client.
-            tc qdisc add dev lo root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-            tc qdisc add dev lo parent 1:1 handle 10: netem delay "$1"ms
-            tc qdisc add dev lo parent 1:2 handle 20: netem delay "$1"ms rate 24mbit
-            tc filter add dev lo parent 1: protocol ip prio 1 u32 match ip dst 127.0.0.2/32 flowid 1:2
-            shift
-            tc qdisc show dev lo
-            cat /proc/sys/net/ipv4/tcp_rmem /proc/sys/net/ipv4/tcp_wmem /proc/sys/net/ipv4/tcp_moderate_rcvbuf
-            cat /proc/sys/fs/pipe-max-size
-            runuser -u "$SUDO_USER" -- "$@"
-            tc -s qdisc show dev lo
-          ' _ "$DELAY_MS" python3 test/backpressure.py --buffers --builds "$RUNNER_TEMP" \
-            --receiver "$RECEIVER" --pause-ms "$PAUSE_MS" \
-            --output "$RUNNER_TEMP/stream/$profile.jsonl" | tee "$RUNNER_TEMP/stream/$profile.log"
-      - name: Save per-burst observations and environment
+          modes=(splice haproxy buffered splice-metrics)
+          if [[ $SEED == 2 ]]; then modes=(buffered haproxy splice buffered-metrics); fi
+          failed=0
+          for mode in "${modes[@]}"; do
+            echo "Starting $PROFILE seed $SEED $mode"
+            sudo unshare --net --mount --propagation private bash test/live_network.sh \
+              --builds "$RUNNER_TEMP" --out "$RUNNER_TEMP/stream/$mode" \
+              --profile "$PROFILE" --seed "$SEED" --mode "$mode" 2>&1 |
+              tee "$RUNNER_TEMP/stream/$mode.txt" || failed=1
+          done
+          exit "$failed"
+      - name: Save timelines, TCP queues and environment
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: socket-buffers-${{ matrix.delay }}ms-${{ matrix.receiver }}-pause${{ matrix.pause }}-${{ github.sha }}
+          name: live-${{ matrix.profile }}-${{ matrix.seed }}-${{ github.sha }}
           path: ${{ runner.temp }}/stream
           retention-days: 30
   docker:
