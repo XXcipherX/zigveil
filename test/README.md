@@ -297,7 +297,10 @@ flow does not model player buffering or establish a cause for a live stall.
 
 ## Live delivery comparison on codex/stream-pauses
 
-The branch job runs a client, one relay and an origin in separate Linux
+The unshaped throughput and latency comparison is documented in
+[bench/README.md](../bench/README.md#zigveil-and-xray-on-loopback).
+
+The earlier live delivery job ran a client, one relay and an origin in separate Linux
 network namespaces. Two bridges connect them with 1500-byte veth pairs.
 Each run creates a fresh network. Netem sits on bridge ports facing the
 receivers, with FIFO children to avoid deliberate packet reordering.
@@ -305,7 +308,7 @@ The viewer leg has 20 ms one-way delay and the backend leg 55 ms. A token
 bucket limits relay output toward the viewer to 18 Mbit/s.
 
 CI #103 compared Zigveil with and without splice against HAProxy. The
-current branch job pairs stock fast amd64 Zigveil (one worker, 64 KiB rings,
+CI #104 job paired stock fast amd64 Zigveil (one worker, 64 KiB rings,
 splice enabled) with [Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9).
 The runner checks the official Linux amd64 ZIP against its pinned SHA-256
 before extracting the executable. Xray uses a fixed TCP dokodemo-door

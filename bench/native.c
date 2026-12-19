@@ -30,7 +30,7 @@ static char failure[160];
 typedef struct {
     int fd;
     uint32_t mask;
-    uint64_t tx, rx, peak;
+    uint64_t tx, rx, peak, request_ns;
     int eof, fin;
 } Stream;
 
@@ -42,7 +42,7 @@ typedef struct {
 } Echo;
 
 typedef struct {
-    int port, count, control, fast_echo;
+    int port, count, control, fast_echo, latency;
     unsigned chunk, window;
     double duration, warmup, drain;
 } Options;
@@ -265,6 +265,12 @@ static void totals(Stream *streams, int count, uint64_t *tx, uint64_t *rx, uint6
     }
 }
 
+/* One 64-byte outstanding request per stream. Bin completed RTTs before
+ * the coordinator's end-of-window pause. Keep the final overflow bin explicit. */
+#define REQUEST 64u
+#define OVERFLOW_US 1000000u
+static unsigned *histogram;
+
 static int traffic(Stream *streams, const Options *o, double seconds, int finish, uint64_t *elapsed_ns) {
     int epoll = epoll_create1(EPOLL_CLOEXEC);
     if (epoll < 0) return fail("generator epoll");
@@ -317,12 +323,23 @@ static int traffic(Stream *streams, const Options *o, double seconds, int finish
                 }
                 if (s->rx + (uint64_t)n > s->tx || verify(input, (size_t)n, s->rx)) { result = fail("unexpected echo bytes"); goto done; }
                 s->rx += (uint64_t)n;
+                if (o->latency && finish && !ended && s->rx == s->tx && !(s->rx % REQUEST)) {
+                    uint64_t us = (now_ns() - s->request_ns + 500) / 1000;
+                    histogram[us < OVERFLOW_US ? us : OVERFLOW_US]++;
+                }
             }
             if (s->eof) continue;
             for (int calls = 0; calls < 32 && !ended && now_ns() < deadline && s->tx - s->rx < o->window; calls++) {
                 unsigned offset = (unsigned)(s->tx % PERIOD);
                 unsigned size = o->chunk;
                 uint64_t credit = o->window - (s->tx - s->rx);
+                if (o->latency) {
+                    if (!(s->tx % REQUEST)) {
+                        if (s->rx != s->tx) break;
+                        s->request_ns = now_ns();
+                    }
+                    size = REQUEST - (unsigned)(s->tx % REQUEST);
+                }
                 if (size > credit) size = (unsigned)credit;
                 if (size > PERIOD - offset) size = PERIOD - offset;
                 ssize_t n = send(s->fd, pattern + offset, size, MSG_NOSIGNAL);
@@ -331,7 +348,9 @@ static int traffic(Stream *streams, const Options *o, double seconds, int finish
                 s->tx += (uint64_t)n;
                 if (s->tx - s->rx > s->peak) s->peak = s->tx - s->rx;
             }
-            uint32_t mask = EPOLLIN | EPOLLRDHUP | (!ended && s->tx - s->rx < o->window ? EPOLLOUT : 0);
+            int writable = !ended && s->tx - s->rx < o->window;
+            if (o->latency && !(s->tx % REQUEST) && s->rx != s->tx) writable = 0;
+            uint32_t mask = EPOLLIN | EPOLLRDHUP | (writable ? EPOLLOUT : 0);
             if (rearm(epoll, s->fd, &s->mask, mask, events[j].data.u32)) { result = -1; goto done; }
         }
     }
@@ -374,6 +393,10 @@ static int run(const Options *o) {
         if (streams[i].fd < 0) { result = -1; goto done; }
         established++;
     }
+    if (o->latency) {
+        histogram = calloc(OVERFLOW_US + 1, sizeof(*histogram));
+        if (!histogram) { result = fail("histogram allocation"); goto done; }
+    }
     if (o->warmup && traffic(streams, o, o->warmup, 0, &elapsed)) { result = -1; goto done; }
     for (int i = 0; i < o->count; i++) { streams[i].tx = streams[i].rx = streams[i].peak = 0; }
     if (o->control >= 0) {
@@ -381,6 +404,11 @@ static int run(const Options *o) {
         if (command(o->control, "go")) { result = -1; goto done; }
     }
     result = traffic(streams, o, o->duration, 1, &elapsed);
+    if (o->latency && !result) {
+        for (int i = 0; i < o->count; i++) {
+            if (streams[i].rx % REQUEST || !streams[i].rx) { result = fail("incomplete RTT stream"); break; }
+        }
+    }
 done:
     for (int i = 0; i < o->count; i++) if (streams[i].fd >= 0) close(streams[i].fd);
     uint64_t tx, rx, peak;
@@ -390,6 +418,23 @@ done:
     if (o->control >= 0 && established == o->count && !result) {
         dprintf(o->control, "{\"event\":\"drained\",\"valid\":true}\n");
         if (command(o->control, "finish")) result = -1;
+    }
+    if (o->latency) {
+        printf("{\"mode\":\"latency\",\"engine\":\"native\",\"concurrency\":%d,\"valid\":%s,\"seconds\":%.9f,"
+               "\"bytes_client_to_backend\":%llu,\"bytes_backend_to_client\":%llu,\"completed_streams\":%d,"
+               "\"error\":\"%s\",\"overflow_us\":%u,\"rtt_us_counts\":[",
+               o->count, result ? "false" : "true", seconds, (unsigned long long)tx, (unsigned long long)rx,
+               completed, failure, OVERFLOW_US);
+        int first = 1;
+        for (unsigned i = 0; histogram && i <= OVERFLOW_US; i++) {
+            if (!histogram[i]) continue;
+            printf("%s[%u,%u]", first ? "" : ",", i, histogram[i]);
+            first = 0;
+        }
+        printf("]}\n");
+        free(histogram);
+        free(streams);
+        return result ? 1 : 0;
     }
     printf("{\"mode\":\"bulk\",\"engine\":\"native\",\"concurrency\":%d,\"valid\":%s,\"seconds\":%.9f,"
            "\"duration_requested_s\":%.3f,\"drain_seconds\":%.9f,\"bytes_client_to_backend\":%llu,\"bytes_backend_to_client\":%llu,"
@@ -423,13 +468,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(key, "--warmup")) o.warmup = strtod(value, NULL);
         else if (!strcmp(key, "--drain-timeout")) o.drain = strtod(value, NULL);
         else if (!strcmp(key, "--echo-io") && (!strcmp(value, "buffered") || !strcmp(value, "splice"))) o.fast_echo = !strcmp(value, "splice");
-        else if (!strcmp(key, "--mode") && !strcmp(value, "bulk")) {}
+        else if (!strcmp(key, "--mode") && (!strcmp(value, "bulk") || !strcmp(value, "latency"))) o.latency = !strcmp(value, "latency");
         else { fprintf(stderr, "unsupported native option: %s\n", key); return 2; }
     }
     if ((argc - 2) % 2 || o.port < 1 || o.port > 65535 || o.count < 1 || o.count > 10000 ||
         o.chunk < 256 || o.chunk > PERIOD || o.chunk % 256 || o.window < o.chunk || o.window > (1u << 26) ||
         !isfinite(o.duration) || o.duration <= 0 || o.duration > 60 || !isfinite(o.warmup) || o.warmup < 0 || o.warmup > 30 ||
         !isfinite(o.drain) || o.drain <= 0 || o.drain > 120) { fprintf(stderr, "native argument out of range\n"); return 2; }
+    if (o.latency) o.chunk = o.window = REQUEST;
     signal(SIGPIPE, SIG_IGN);
     int result = !strcmp(argv[1], "serve") ? serve(o.port, o.fast_echo) : run(&o);
     if (result && failure[0]) fprintf(stderr, "%s\n", failure);

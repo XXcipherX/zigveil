@@ -8,6 +8,42 @@ The Python actor creates its deterministic bulk pattern only when bulk or data
 warmup needs it, before warmup and the ready/go barrier. Origin-only actors and
 latency/churn without data warmup do not allocate that pattern.
 
+## Zigveil and Xray on loopback
+
+On `codex/stream-pauses`, Linux CI runs `bench/xray_compare.py` on push.
+Six independent jobs cover bulk and 64-byte request/reply at 1, 100 and
+1000 established connections. No bandwidth shaping, injected delay or loss.
+Each job compares production amd64 baseline fast Zigveil (splice, 64 KiB
+rings, 2048 slots, 64 handshakes) with the verified Xray-core v26.11.9
+Linux amd64 release (TCP dokodemo-door to freedom). Both forward identical
+opaque data after a checked ClientHello. TLS and VLESS termination, startup
+and connection setup are outside the measured workload.
+
+Each job uses the same runner for four rounds, switching which relay goes
+first and reversing the CPU sweep. Each round includes direct echo.
+Zigveil workers and Xray GOMAXPROCS match the same 1, 2 or 4 logical CPUs,
+subject to availability. See `setup.json` for topology and `shared` for
+logical CPUs also used by the single-threaded generator or echo server.
+Check those processes' CPU usage, SMT siblings and the direct result before
+attributing saturation to a relay. Compare paired runs within a job.
+
+The native generator warms up for 2 s and measures for 10 s. Bulk sends
+64 KiB chunks with up to 256 KiB outstanding per stream. Latency allows
+one 64-byte request per stream. The histogram records all completed RTTs
+before the end barrier, rounded to microseconds with a 1 s overflow bin.
+The coordinator requires at least 10,000 samples for p50, p99 and p99.9,
+checks all echoes through EOF and fails the job on any invalid trial.
+
+Each artifact includes raw actor output, process snapshots, configs,
+environment and `results.jsonl`. Log lines starting with `PERF` mirror the
+rows. Echo Gbit/s counts received bytes in the active window. Forwarded
+Gbit/s counts both legs of those completed echoes. Process CPU clocks
+include all threads. CPU seconds per GiB cover both directions through
+verified drain. The separate window estimate excludes teardown and uses
+completed echoes, so inspect the outstanding fraction. RSS is sampled
+during the window, alongside the post-warmup reading and lifetime high
+water mark. Kernel socket memory is outside process RSS.
+
 ## Paired measurements
 
 The manual **Benchmarks** workflow uses exactly Zig 0.17.1 on native Ubuntu 26.04
