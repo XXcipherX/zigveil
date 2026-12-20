@@ -634,7 +634,8 @@ do not declare them either proxy defects or harmless application behavior.
 `SIGINT`/`SIGTERM` close the listener and all active connections without a drain
 period. Teardown cancels timers, returns slots/staging, closes shared pipes and
 releases the server's descriptors and buffer slabs. Repeated stop signals do not
-repeat listener cleanup. Pending userspace bytes may be discarded; completed
+repeat listener cleanup. Control signals remain blocked after signalfd closes
+until the daemon exits. Pending userspace bytes may be discarded; completed
 forwarded-byte counters remain intact and final logs follow the configured level.
 Normal stderr delivery must remain available. Docker/systemd stop timeouts are
 emergency limits and do not delay a process that exits earlier.

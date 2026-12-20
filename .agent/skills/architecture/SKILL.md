@@ -167,7 +167,8 @@ release the slot, updating active/closed once. Queued userspace bytes may be
 discarded; stopping does not count as an I/O error. Final enabled logs follow drop.
 Every pump has already returned its borrow, so shared pipes remain Io-owned until
 Server.deinit closes its pipes/epoll and frees pools/slabs. The single owner also
-owns its Signals scope; multi-worker Signals restore only after all joins. Repeated
+owns its Signals scope. Close the controller signalfd only after all joins. Keep
+control signals blocked through daemon exit. Reusable scopes restore the mask. Repeated
 stop signals must not close the listener again. The stop state is a boolean request,
 not a future deadline. There is no session drain window;
 Docker/systemd timeouts are emergency limits.

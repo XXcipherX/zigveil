@@ -55,6 +55,7 @@ fn run(init: std.process.Init.Minimal, log: *Logger) !void {
     }
     var server = try Server.init(std.heap.page_allocator, &config, log);
     defer server.deinit();
+    server.signal_owner.?.keepBlockedUntilExit();
     try server.run();
 }
 

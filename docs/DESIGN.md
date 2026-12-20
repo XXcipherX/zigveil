@@ -418,8 +418,9 @@ once; shutdown does not fabricate I/O errors or forwarded bytes. Unsent prefix/r
 bytes may be discarded. Repeat stop signals leave the stop request unchanged.
 Pumps have already returned every shared-pipe borrow before signalfd is handled.
 Server.deinit therefore owns pipe/epoll closure, pool/timer storage and both buffer
-slabs. The single owner also restores its Signals scope; the multi-owner controller
-does so after all joins. Server finds no live slots after
+slabs. The signal owner closes signalfd after serving and all worker joins.
+Daemon paths keep control signals blocked until process exit so a late signal
+cannot trigger its default action. Reusable scopes restore their original mask. Server finds no live slots after
 a normal run exit. SIGUSR1 requests totals, while SIGUSR2 cycles runtime verbosity.
 Diagnostics use fixed-buffer stderr writes and need a functioning sink.
 Enabled pending failure batches and final totals are logged after connection

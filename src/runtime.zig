@@ -87,6 +87,7 @@ pub const Runtime = struct {
 
     pub fn run(self: *Runtime, allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger) !void {
         try self.start(allocator, config, log, .{});
+        self.signals.?.keepBlockedUntilExit();
         {
             errdefer self.finish() catch {};
             const now = try net.nowMs();

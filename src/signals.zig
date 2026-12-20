@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const net = @import("linux_io.zig");
+
 // stderr can be a pipe even in buffered-only builds. Cover CLI output,
 // serving, and fatal errors logged after the signalfd scope has closed.
 pub fn ignoreSigpipe() !void {
@@ -11,7 +12,7 @@ pub fn ignoreSigpipe() !void {
 
 pub const Signals = struct {
     fd: i32,
-    previous_mask: linux.sigset_t,
+    previous_mask: ?linux.sigset_t,
 
     pub fn init() !Signals {
         var mask = linux.sigemptyset();
@@ -28,15 +29,24 @@ pub const Signals = struct {
         return .{ .fd = fd, .previous_mask = previous_mask };
     }
 
+    // A daemon exits after serving. Unmasking even after a complete drain
+    // would still leave a window for a pending or newly arriving stop signal.
+    pub fn keepBlockedUntilExit(self: *Signals) void {
+        self.previous_mask = null;
+    }
+
     pub fn deinit(self: *Signals) void {
-        // Repeated stop signals may have arrived during worker teardown. They
-        // must not become default-action signals when the original mask returns.
+        const previous = self.previous_mask orelse {
+            net.close(self.fd);
+            return;
+        };
+        // Reusable callers restore their thread mask after a bounded drain.
         for (0..32) |_| {
             const signo = self.next() catch break;
             if (signo == null) break;
         }
         net.close(self.fd);
-        _ = linux.sigprocmask(linux.SIG.SETMASK, &self.previous_mask, null);
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &previous, null);
     }
 
     pub fn next(self: *const Signals) !?u32 {
@@ -54,3 +64,14 @@ pub const Signals = struct {
         return null;
     }
 };
+
+test "daemon control signals stay blocked after signalfd closes" {
+    var signals = try Signals.init();
+    const previous = signals.previous_mask.?;
+    defer _ = linux.sigprocmask(linux.SIG.SETMASK, &previous, null);
+    signals.keepBlockedUntilExit();
+    signals.deinit();
+    var mask: linux.sigset_t = undefined;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.sigprocmask(linux.SIG.BLOCK, null, &mask)));
+    for ([_]linux.SIG{ .INT, .TERM, .USR1, .USR2 }) |sig| try std.testing.expect(linux.sigismember(&mask, sig));
+}
