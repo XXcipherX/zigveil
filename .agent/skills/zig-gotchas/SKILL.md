@@ -14,7 +14,10 @@ description: Zig 0.17.1 API and Linux syscall details relevant to this project's
   accumulate the first address of each family directly on the caller.
 - `std.os.linux`: raw errno-encoded syscall results; always call `linux.errno(rc)`.
 - `std.Build.createModule` plus `addExecutable(.{ .root_module = ... })`.
-- `std.json.parseFromSlice`: reject unknown fields; retain parsed owner through serving.
+- `std.json.parseFromSlice` can coerce strings and floats to integers, numeric
+  tags to enums and arrays to byte strings. Keep the config object hooks on
+  Raw, RawRoute and TcpKeepalive. Reject duplicate and unknown keys after
+  unescaping and retain the parsed owner through serving.
 
 Check the installed 0.17.1 standard library or the tagged official source before
 using a new API. ArrayList and std.Io APIs differ from older Zig releases.

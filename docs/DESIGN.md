@@ -165,6 +165,9 @@ discovery is performed, so this does not prove the absence of every routing loop
 
 Backends and fallback accept numeric endpoints or an ASCII hostname plus an
 explicit nonzero decimal port. URLs are rejected; a final hostname dot is allowed.
+The three config objects share a field parser over Zig's complete JSON scanner.
+Enforce unsigned integer notation, named enum strings and string tokens for
+text fields. Resolve escaped keys before duplicate and unknown-field checks.
 All resource limits, route names and endpoint syntax are validated before DNS I/O.
 The listener remains numeric. `Config.parseWithResolver` substitutes only startup
 lookup for unit tests; the production route/relay types still contain numeric

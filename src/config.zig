@@ -5,15 +5,82 @@ const logging = @import("log.zig");
 pub const Address = std.Io.net.IpAddress;
 pub const hello_bytes = @import("client_hello.zig").max_wire_bytes;
 
+const JsonError = std.json.ParseError(std.json.Scanner);
+
+// Config uses a complete input slice. Keep std.json's string decoding, array
+// ownership and tokenization, but reject scalar coercions before they occur.
+fn parseField(comptime T: type, allocator: std.mem.Allocator, source: *std.json.Scanner, options: std.json.ParseOptions) JsonError!T {
+    if (@typeInfo(T) == .int) {
+        const digits = switch (try source.next()) {
+            .number => |bytes| bytes,
+            else => return error.UnexpectedToken,
+        };
+        if (!std.json.isNumberFormattedLikeAnInteger(digits)) return error.InvalidNumber;
+        return std.fmt.parseInt(T, digits, 10);
+    }
+    if (T == []const u8 or T == ?[]const u8 or @typeInfo(T) == .@"enum") {
+        const tag = try source.peekNextTokenType();
+        if (tag != .string and !(T == ?[]const u8 and tag == .null)) return error.UnexpectedToken;
+        if (@typeInfo(T) == .@"enum") {
+            const name = try std.json.innerParse([]const u8, allocator, source, options);
+            return std.meta.stringToEnum(T, name) orelse error.InvalidEnumTag;
+        }
+    }
+    return std.json.innerParse(T, allocator, source, options);
+}
+
+// All three objects share the same strict field and default rules. Derive
+// them from their declarations so no second list of settings can drift.
+fn ConfigObject(comptime T: type) type {
+    return struct {
+        pub fn parse(allocator: std.mem.Allocator, source: *std.json.Scanner, options: std.json.ParseOptions) JsonError!T {
+            if (.object_begin != try source.next()) return error.UnexpectedToken;
+            const info = @typeInfo(T).@"struct";
+            var result: T = undefined;
+            var seen: [info.field_names.len]bool = @splat(false);
+            while (true) {
+                const token = try source.nextAllocMax(allocator, .alloc_if_needed, options.max_value_len.?);
+                const key = switch (token) {
+                    inline .string, .allocated_string => |bytes| bytes,
+                    .object_end => break,
+                    else => return error.UnexpectedToken,
+                };
+                inline for (info.field_names, info.field_types, 0..) |name, Field, i| {
+                    if (std.mem.eql(u8, key, name)) {
+                        if (seen[i]) return error.DuplicateField;
+                        if (token == .allocated_string) allocator.free(token.allocated_string);
+                        seen[i] = true;
+                        @field(result, name) = try parseField(Field, allocator, source, options);
+                        break;
+                    }
+                } else return error.UnknownField;
+            }
+            inline for (info.field_names, info.field_types, info.field_attrs, 0..) |name, Field, attrs, i| {
+                if (!seen[i]) @field(result, name) = attrs.defaultValue(Field) orelse return error.MissingField;
+            }
+            return result;
+        }
+    };
+}
+
+const RawRoute = struct {
+    sni: []const u8,
+    backend: []const u8,
+
+    pub const jsonParse = ConfigObject(@This()).parse;
+};
+
 pub const TcpKeepalive = struct {
     idle_seconds: u32,
     interval_seconds: u32,
     probes: u32,
+
+    pub const jsonParse = ConfigObject(@This()).parse;
 };
 
 pub const Raw = struct {
     listen: []const u8,
-    routes: []const struct { sni: []const u8, backend: []const u8 },
+    routes: []const RawRoute,
     workers: u8 = 1,
     fallback: ?[]const u8 = null,
     fallback_proxy_protocol: u8 = 0,
@@ -29,6 +96,8 @@ pub const Raw = struct {
     log_level: logging.Level = .info,
     log_format: logging.Format = .text,
     reuse_port: bool = false,
+
+    pub const jsonParse = ConfigObject(@This()).parse;
 };
 
 pub const Route = struct { name: Name, backend: Address };
@@ -177,6 +246,51 @@ test "exact canonical routes, missing and unknown names, fallback" {
     try std.testing.expect(config.fallback != null);
     try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
     try std.testing.expectEqual(@as(u8, 1), config.raw.value.workers);
+}
+
+test "configuration rejects JSON coercions and duplicate keys before DNS" {
+    var resolver: TestResolver = .{ .target = try Address.parseLiteral("203.0.113.10:1") };
+    for ([_][]const u8{
+        "\"workers\":\"2\"",
+        "\"hello_timeout_ms\":250.0",
+        "\"max_connections\":1e3",
+        "\"idle_timeout_ms\":-0",
+        "\"fallback_proxy_protocol\":\"2\"",
+        "\"log_level\":0",
+        "\"log_level\":\"3\"",
+        "\"log_format\":1",
+        "\"log_format\":\"0\"",
+        "\"reuse_port\":\"false\"",
+        "\"workers\":1,\"\\u0077orkers\":2",
+        "\"tcp_keepalive\":{\"idle_seconds\":10,\"interval_seconds\":\"1\",\"probes\":2}",
+        "\"tcp_keepalive\":{\"idle_seconds\":10,\"interval_seconds\":1,\"probes\":2e0}",
+    }) |setting| {
+        var storage: [512]u8 = undefined;
+        const input = try std.mem.print(&storage, "{{\"listen\":\"127.0.0.1:8443\",\"routes\":[],\"fallback\":\"backend.test:9443\",{s}}}", .{setting});
+        if (Config.parseWithResolver(std.testing.allocator, input, &resolver)) |value| {
+            var unexpected = value;
+            unexpected.deinit(std.testing.allocator);
+            return error.ExpectedConfigRejection;
+        } else |_| {}
+    }
+    try std.testing.expectEqual(@as(usize, 0), resolver.calls);
+    for ([_][]const u8{
+        \\{"listen":[49,50,55,46,48,46,48,46,49,58,56,48],"routes":[],"fallback":"127.0.0.1:81"}
+        ,
+        \\{"listen":"127.0.0.1:81","routes":[],"fallback":[49,50,55,46,48,46,48,46,49,58,56,48]}
+        ,
+        \\{"listen":"127.0.0.1:81","routes":[{"sni":[97,46,110,101,116],"backend":"127.0.0.1:80"}]}
+        ,
+        \\{"listen":"127.0.0.1:81","routes":[{"sni":"a.net","backend":[49,50,55,46,48,46,48,46,49,58,56,48]}]}
+        ,
+    }) |input| try std.testing.expectError(error.UnexpectedToken, Config.parse(std.testing.allocator, input));
+
+    var valid = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:81","routes":[{"sni":"a.\u006eet","backend":"127.0.0.1:80"}],"fallback":null,"\u0077orkers":2,"log_level":"i\u006efo"}
+    );
+    defer valid.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(u8, 2), valid.raw.value.workers);
+    try std.testing.expectEqual(logging.Level.info, valid.raw.value.log_level);
 }
 
 test "workers validate before DNS and do not multiply reservations" {

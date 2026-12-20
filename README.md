@@ -138,7 +138,11 @@ Binding port 443 needs the appropriate OS privilege. The supplied
 [systemd unit](deploy/zigveil.service) grants only `CAP_NET_BIND_SERVICE` to a
 dedicated user. For an unprivileged smoke deployment, change the listener to 8443.
 
-Configuration is fully validated before listening. Unknown JSON fields, duplicate
+Use JSON strings for addresses, SNI names and log settings, and JSON booleans
+for switches. Integer fields require unsigned decimal digits without quotes,
+fractions or exponents. Numeric log tags and byte arrays are rejected.
+
+Configuration is fully validated before listening. Unknown or repeated JSON keys, duplicate
 canonical route names, invalid endpoints and unreasonable resource limits fail
 startup. The config file is capped at 1 MiB. `--check` validates without binding.
 Changing configuration requires a restart.
