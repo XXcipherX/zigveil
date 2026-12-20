@@ -59,7 +59,9 @@ runtime or a generic event-loop backend. Avoid dependencies from parser/buffer/p
 modules back into Server.
 
 `backend.zig` validates IP/hostname-plus-port syntax. Config checks the whole input
-before calling the startup resolver. Resolve synchronously into a fixed two-address
+before calling the startup resolver. Cache only during config parsing. Share
+results across case and ports, preserve the root dot and revalidate every port.
+Resolve synchronously into a fixed two-address
 selection before bind. The first IPv4, otherwise first
 IPv6, is validated and stored as a numeric endpoint. Keep DNS resources and lookup
 out of the serving path; changes to DNS require a restart. `--check` resolves names

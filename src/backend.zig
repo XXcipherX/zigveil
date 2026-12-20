@@ -4,6 +4,18 @@ const Address = std.Io.net.IpAddress;
 const HostName = std.Io.net.HostName;
 const startup_dns = @import("startup_dns.zig");
 
+// Keys borrow the parsed configuration. A trailing dot changes search rules.
+pub const LookupCache = std.HashMapUnmanaged(HostName, Address, struct {
+    pub fn hash(_: @This(), name: HostName) u64 {
+        var buffer: [HostName.max_len]u8 = undefined;
+        return std.hash_map.hashString(std.ascii.lowerString(&buffer, name.bytes));
+    }
+
+    pub fn eql(_: @This(), a: HostName, b: HostName) bool {
+        return a.eql(b);
+    }
+}, std.hash_map.default_max_load_percentage);
+
 pub const Endpoint = union(enum) {
     address: Address,
     host: struct { name: HostName, port: u16 },
@@ -29,11 +41,16 @@ pub const Endpoint = union(enum) {
         return .{ .host = .{ .name = name, .port = port } };
     }
 
-    pub fn resolve(self: Endpoint, resolver: anytype) !Address {
-        return switch (self) {
-            .address => |addr| addr,
-            .host => |host| try resolver.resolve(host.name, host.port),
+    pub fn resolve(self: Endpoint, allocator: std.mem.Allocator, cache: *LookupCache, resolver: anytype) !Address {
+        const host = switch (self) {
+            .address => |addr| return addr,
+            .host => |host| host,
         };
+        const entry = try cache.getOrPut(allocator, host.name);
+        if (!entry.found_existing) entry.value_ptr.* = try resolver.resolve(host.name, host.port);
+        var address = entry.value_ptr.*;
+        address.setPort(host.port);
+        return address;
     }
 };
 

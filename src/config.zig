@@ -82,12 +82,14 @@ pub const Config = struct {
             if (endpoint == .address) try validateTarget(listen, endpoint.address);
         }
         // Validate every name/endpoint before doing any hostname lookup.
+        var cache: backend_mod.LookupCache = .empty;
+        defer cache.deinit(allocator);
         for (raw.routes, routes) |route, *dest| {
             const endpoint = try backend_mod.Endpoint.parse(route.backend);
-            dest.backend = try endpoint.resolve(resolver);
+            dest.backend = try endpoint.resolve(allocator, &cache, resolver);
             try validateTarget(listen, dest.backend);
         }
-        const fallback = if (fallback_endpoint) |endpoint| try endpoint.resolve(resolver) else null;
+        const fallback = if (fallback_endpoint) |endpoint| try endpoint.resolve(allocator, &cache, resolver) else null;
         if (fallback) |dest| try validateTarget(listen, dest);
         return .{ .raw = parsed, .listen = listen, .routes = routes, .fallback = fallback };
     }
@@ -345,6 +347,22 @@ test "host routes and fallback resolve at startup and retain only numeric endpoi
     for (0..10) |_| try std.testing.expectEqual(@as(u16, 9443), config.lookupRoute(&name).?.backend.getPort());
     try std.testing.expectEqual(@as(u16, 9444), config.fallback.?.getPort());
     try std.testing.expectEqual(@as(usize, 2), resolver.calls);
+}
+
+test "lookup cache shares routes and fallback per name but validates each port" {
+    var resolver: TestResolver = .{ .target = try Address.parseLiteral("[::1]:1") };
+    var config = try Config.parseWithResolver(std.testing.allocator,
+        \\{"listen":"[::]:443","routes":[{"sni":"a.test","backend":"Backend:80"},{"sni":"b.test","backend":"backend.:81"}],"fallback":"BACKEND:82"}
+    , &resolver);
+    defer config.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), resolver.calls);
+    try std.testing.expectEqual(@as(u16, 80), config.routes[0].backend.getPort());
+    try std.testing.expectEqual(@as(u16, 81), config.routes[1].backend.getPort());
+    try std.testing.expectEqual(@as(u16, 82), config.fallback.?.getPort());
+    try std.testing.expectError(error.BackendEqualsListener, Config.parseWithResolver(std.testing.allocator,
+        \\{"listen":"[::]:443","routes":[{"sni":"a.test","backend":"backend:80"}],"fallback":"BACKEND:443"}
+    , &resolver));
+    try std.testing.expectEqual(@as(usize, 3), resolver.calls);
 }
 
 test "numeric endpoints and invalid complete configs do not invoke a resolver" {

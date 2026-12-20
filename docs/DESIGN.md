@@ -192,7 +192,10 @@ timeout expires. Process timely messages before handling non-cancellation errors
 because a later receive can fail after earlier datagrams succeeded.
 Discarded packets, duplicate answers and immediate receive errors
 must not keep a retry alive indefinitely. Exhaustion returns `NameServerFailure`.
-Each configured hostname resolves once before bind, including `--check`. Lookup
+A temporary map borrows hostnames from the parsed config and shares one lookup
+per case-insensitive name across routes and fallback, including `--check`.
+Preserve a trailing dot in the key. Apply the requested port and validate each
+target separately. Release the map before returning the configuration. Lookup
 errors prevent startup. The first IPv4 answer is selected, otherwise the first IPv6;
 mapped IPv4 counts as IPv4. The selected address is checked for unicast and self
 targets before it can enter a route. There is no reachability probe, rotation,
