@@ -142,7 +142,9 @@ A comptime-known 4096 can produce u13, which cannot hold 8192. Preserve the
 production fallback for size mismatches.
 
 Never return a Rig/fixture by value after wiring slices into its own arrays.
-Initialize it in place. Fakes must return actual partial counts and typed EAGAIN,
+Initialize it in place. Verify splice resumption from successful byte deltas in
+each affected direction after the spill. Attempts can include EAGAIN, EOF and
+unrelated reverse traffic. Fakes must return actual partial counts and typed EAGAIN,
 not silently complete writes. A test must detect lost/duplicated bytes, FIN ordering,
 deadlock, or lifetime misuse rather than merely mirror an implementation branch.
 Run meaningful security checks with safety enabled and validate the production

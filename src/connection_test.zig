@@ -54,6 +54,7 @@ const Fake = struct {
     pipe_capacity: usize = 32,
     splice_reads: usize = 0,
     splice_reads_by_direction: [2]usize = .{ 0, 0 },
+    splice_bytes_by_direction: [2]usize = .{ 0, 0 },
     shared_open: bool = false,
     pipe_attempted: bool = false,
     reclaim_error: ?outcome.Errno = null,
@@ -152,7 +153,10 @@ const Fake = struct {
         if (self.pipe_read_blocked or (self.pipe_page_full and pipe.len != 0)) return .{ .err = .AGAIN };
         const result = self.recv(source, pipe.data[pipe.len..][0..@min(bytes, @min(self.max_splice_read, pipe.data.len - pipe.len))]);
         switch (result) {
-            .ok => |n| pipe.len += n,
+            .ok => |n| {
+                pipe.len += n;
+                self.splice_bytes_by_direction[@intFromBool(source == 2)] += n;
+            },
             .err => {},
         }
         return result;
@@ -606,12 +610,14 @@ test "simultaneous bulk preserves both queues and FINs under partial writes" {
     rig.drive(&config, 1);
     try std.testing.expectEqual(@as(usize, 0), rig.conn.to_backend.buffer.len);
     try std.testing.expectEqual(@as(usize, 0), rig.conn.to_client.buffer.len);
+    const before_resume = rig.io.splice_bytes_by_direction;
     rig.io.pipe_read_blocked = false;
     rig.io.client.max_write = 8191;
     rig.io.backend.max_write = 8191;
     rig.drive(&config, 4);
     try std.testing.expect(rig.conn.to_backend.splice_eligible and rig.conn.to_client.splice_eligible);
-    try std.testing.expect(rig.io.splice_reads_by_direction[0] > 0 and rig.io.splice_reads_by_direction[1] > 0);
+    try std.testing.expectEqual(@as(usize, up.len - forward.len), rig.io.splice_bytes_by_direction[0] - before_resume[0]);
+    try std.testing.expectEqual(@as(usize, down.len - backward.len), rig.io.splice_bytes_by_direction[1] - before_resume[1]);
     try std.testing.expectEqualSlices(u8, &up, rig.io.backend.output[0..rig.io.backend.length]);
     try std.testing.expectEqualSlices(u8, &down, rig.io.client.output[0..rig.io.client.length]);
     try std.testing.expectEqual(engine.State.closed, rig.conn.state);
@@ -677,10 +683,10 @@ test "spilled ring debt drains before splice resumes in the same callback" {
     rig.io.backend.blocked = true;
     rig.drive(&config, 1);
     try std.testing.expectEqual(@as(usize, 32), rig.conn.to_backend.buffer.len);
-    const before = rig.io.splice_reads;
+    const before = rig.io.splice_bytes_by_direction[0];
     rig.io.backend.blocked = false;
     rig.drive(&config, 1);
-    try std.testing.expect(rig.io.splice_reads > before);
+    try std.testing.expectEqual(rig.io.client.input.len - rig.forward.len, rig.io.splice_bytes_by_direction[0] - before);
     try std.testing.expectEqualSlices(u8, rig.io.client.input, rig.io.backend.output[0..rig.io.backend.length]);
     try std.testing.expectEqual(@as(usize, 1), rig.io.backend.fins);
     try std.testing.expectEqual(@as(usize, 0), rig.conn.to_backend.buffer.len);
