@@ -330,7 +330,9 @@ each serving owner lazily acquires two bounded
 NONBLOCK/CLOEXEC pipes, resized to the configured ring capacity. Failure closes
 partial allocations and leaves buffered forwarding available.
 
-Each callback borrows empty pipes. Socket-to-pipe and pipe-to-socket operations
+Each pump keeps a temporary optional borrow locally. The two directions in a
+slot retain no pipe handle, pending count or pause flag across calls. Only ring
+and prefix debt affect epoll interest after return. Socket-to-pipe and pipe-to-socket operations
 share the usual call/byte budgets. A blocked write, partial drain, budget yield
 or fatal socket error reclaims every pending pipe byte before another connection
 can borrow it. Live debt goes into that direction's empty ring; fatal debt is
@@ -628,9 +630,9 @@ or event-loop designs require a measured bottleneck and paired verification.
 
 The retained dataplane uses 64 KiB rings, two owner-local pipes, a 256 KiB/128-call
 quantum per direction and adaptive return to buffered I/O for short messages.
-`relay_pipe.Pipe` stores handles owned by Io. `Borrowed` stores only a callback's
-handle copy, pending debt and page-pressure pause. A pump's defer empties its pipe
-on every exit; `assertPipesReturned` verifies this before a slot is recycled.
+`relay_pipe.Pipe` stores handles owned by Io. Each pump keeps its `Borrowed`
+handle copy, pending count and page-pressure pause on the stack. Its defer
+empties the pipe on every exit. Tests inspect both pipe lengths before reuse.
 Spilled bytes belong to the connection's ring and precede later socket input.
 Exclusive serving ownership makes another connection's concurrent borrow of that pair impossible.
 

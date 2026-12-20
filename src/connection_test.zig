@@ -371,7 +371,6 @@ test "shared pipes spill before yielding and never mix two connections" {
     try std.testing.expectEqual(@as(usize, 32), rig.conn.to_backend.buffer.len);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
-    try std.testing.expect(rig.conn.to_backend.pipe == null and rig.conn.to_client.pipe == null);
     var stage: [64]u8 = undefined;
     var forward: [32]u8 = undefined;
     var reverse: [32]u8 = undefined;
@@ -387,7 +386,8 @@ test "shared pipes spill before yielding and never mix two connections" {
     second.drive(&rig.io, &config, 1, true, &rig.counts);
     try std.testing.expectEqualStrings("another connection", rig.io.backend.output[0..rig.io.backend.length]);
     second.close(.stopping);
-    second.assertPipesReturned();
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipe_fds_closed);
     rig.io.client.input = first;
     rig.io.client.offset = first_offset;
@@ -403,7 +403,8 @@ test "shared pipes spill before yielding and never mix two connections" {
     try std.testing.expectEqual(@as(usize, 1), rig.io.client.fins);
     try std.testing.expectEqual(@as(usize, 1), rig.io.backend.fins);
     try std.testing.expectEqual(@as(usize, 1), rig.io.open_attempts);
-    rig.conn.assertPipesReturned();
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
     rig.io.disableSharedPipes();
     rig.io.disableSharedPipes();
     try std.testing.expectEqual(@as(usize, 4), rig.io.pipe_fds_closed);
@@ -468,14 +469,17 @@ test "short-message phase returns to buffering and a later large read restores s
     try std.testing.expectEqual(@as(usize, 1), rig.io.open_attempts);
 }
 
-test "direction adaptive metadata fits the existing padded layout" {
+test "direction drops the temporary borrow without growing buffered builds" {
     const PreviousDirection = struct {
         buffer: @import("buffer.zig").Buffer,
         eof: bool = false,
         fin: bool = false,
+        splice_eligible: if (relay_pipe.enabled) bool else void,
+        short_reads: if (relay_pipe.enabled) u8 else void,
         pipe: if (relay_pipe.enabled) ?relay_pipe.Borrowed else void = if (relay_pipe.enabled) null else {},
     };
-    try std.testing.expectEqual(@sizeOf(PreviousDirection), @sizeOf(engine.Direction));
+    const removed = if (relay_pipe.enabled) @sizeOf(?relay_pipe.Borrowed) else 0;
+    try std.testing.expectEqual(@sizeOf(PreviousDirection), @sizeOf(engine.Direction) + removed);
     try std.testing.expectEqual(@alignOf(PreviousDirection), @alignOf(engine.Direction));
 }
 
@@ -552,7 +556,6 @@ test "bulk and short-message directions activate and deactivate independently" {
         try std.testing.expectEqual(@as(u64, 0), rig.counts.io_errors);
         try std.testing.expectEqual(@as(u64, 2 * bulk.len), if (reverse) rig.counts.bytes_backend_to_client else rig.counts.bytes_client_to_backend);
         try std.testing.expectEqual(@as(u64, 3 + bulk.len + tiny.len), if (reverse) rig.counts.bytes_client_to_backend else rig.counts.bytes_backend_to_client);
-        rig.conn.assertPipesReturned();
         try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
         try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
         rig.io.disableSharedPipes();
@@ -627,7 +630,6 @@ test "simultaneous bulk preserves both queues and FINs under partial writes" {
     try std.testing.expectEqual(@as(u64, warmup.len + up.len), rig.counts.bytes_client_to_backend);
     try std.testing.expectEqual(@as(u64, warmup.len + down.len), rig.counts.bytes_backend_to_client);
     try std.testing.expectEqual(@as(usize, 1), rig.io.open_attempts);
-    rig.conn.assertPipesReturned();
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
 }
@@ -744,7 +746,8 @@ test "pipe allocation fallback is once per serving owner; prefix debt cannot be 
     rig.drive(&config, 1);
     try std.testing.expectEqualSlices(u8, rig.io.client.input, rig.io.backend.output[0..rig.io.backend.length]);
     try std.testing.expectEqual(@as(usize, 1), rig.io.open_attempts);
-    rig.conn.assertPipesReturned();
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
     rig.io.disableSharedPipes();
     rig.relay();
     rig.conn.to_backend.splice_eligible = true;

@@ -19,22 +19,24 @@ const short_read_limit = 32;
 pub const Connect = struct { fd: i32, complete: bool };
 pub const State = enum { hello, connecting, relaying, closed };
 pub const CloseReason = enum { complete, invalid_hello, no_route, connect_failed, proxy_metadata_failed, epoll_pressure, io_error, timeout, stopping };
+const Borrow = if (relay_pipe.enabled) ?relay_pipe.Borrowed else void;
+const no_borrow: Borrow = if (relay_pipe.enabled) null else {};
+
 pub const Direction = struct {
     buffer: Buffer,
     eof: bool = false,
     fin: bool = false,
-    pipe: if (relay_pipe.enabled) ?relay_pipe.Borrowed else void = if (relay_pipe.enabled) null else {},
     splice_eligible: if (relay_pipe.enabled) bool else void = if (relay_pipe.enabled) false else {},
     short_reads: if (relay_pipe.enabled) u8 else void = if (relay_pipe.enabled) 0 else {},
 
-    fn queued(self: *const Direction) usize {
-        if (relay_pipe.enabled) if (self.pipe) |pipe| return pipe.pending;
+    inline fn queued(self: *const Direction, borrow: Borrow) usize {
+        if (relay_pipe.enabled) if (borrow) |pipe| return pipe.pending;
         return self.buffer.len;
     }
 
-    fn canRead(self: *const Direction) bool {
+    inline fn canRead(self: *const Direction, borrow: Borrow) bool {
         if (self.eof) return false;
-        if (relay_pipe.enabled) if (self.pipe) |pipe| return !pipe.read_paused and pipe.pending < pipe.handle.capacity;
+        if (relay_pipe.enabled) if (borrow) |pipe| return !pipe.read_paused and pipe.pending < pipe.handle.capacity;
         return self.buffer.len < self.buffer.data.len;
     }
 };
@@ -159,14 +161,6 @@ pub const Connection = struct {
         if (self.to_backend.fin and self.to_client.fin) self.close(.complete);
     }
 
-    /// Teardown cannot return pipe debt: each pump must already have reclaimed it.
-    pub fn assertPipesReturned(self: *const Connection) void {
-        if (relay_pipe.enabled) {
-            std.debug.assert(self.to_backend.pipe == null);
-            std.debug.assert(self.to_client.pipe == null);
-        }
-    }
-
     /// EPOLLERR and drained ENOTCONN use the same probe and accounting path.
     pub fn checkSocketError(self: *Connection, io: anytype, backend: bool, counts: *Counters) void {
         if (self.state == .closed) return;
@@ -285,9 +279,12 @@ pub const Connection = struct {
         // Shared pipes belong to this serving owner, never to a connection.
         // A callback may borrow them only while empty, and must return them
         // empty on every path, including blocked writes, fairness and resets.
-        defer if (relay_pipe.enabled) self.reclaimPipe(io, direction, forward, counts);
+        var borrow: Borrow = no_borrow;
+        defer if (relay_pipe.enabled) {
+            if (borrow) |*pipe| self.reclaimPipe(io, direction, forward, counts, pipe);
+        };
         if (forward) io.metrics.add("pump_forward", 1) else io.metrics.add("pump_reverse", 1);
-        if (relay_pipe.enabled and direction.short_reads == short_read_limit and direction.queued() == 0) {
+        if (relay_pipe.enabled and direction.short_reads == short_read_limit and direction.buffer.len == 0) {
             // Only this direction's drained short-message phase changes its mode.
             direction.splice_eligible = false;
             direction.short_reads = 0;
@@ -302,14 +299,14 @@ pub const Connection = struct {
         while (calls < relay_call_budget and sent < relay_byte_budget) {
             var progress = false;
             const has_prefix = forward and self.stage != null;
-            const queued = if (has_prefix) self.stage_len - self.stage_sent else direction.queued();
+            const queued = if (has_prefix) self.stage_len - self.stage_sent else direction.queued(borrow);
             if (queued != 0 and !write_blocked) {
                 calls += 1;
                 const limit = @min(queued, relay_byte_budget - sent);
                 const result = if (has_prefix)
                     io.send(target, self.stage.?[self.stage_sent..][0..limit])
-                else if (relay_pipe.enabled and direction.pipe != null)
-                    io.spliceWrite(direction.pipe.?.handle.fds[0], target, limit)
+                else if (relay_pipe.enabled and borrow != null)
+                    io.spliceWrite(borrow.?.handle.fds[0], target, limit)
                 else
                     io.send(target, direction.buffer.readable()[0..@min(direction.buffer.readable().len, limit)]);
                 const n = switch (result) {
@@ -343,8 +340,8 @@ pub const Connection = struct {
                             self.stage = null;
                             io.metrics.add("prefix_completed", 1);
                         }
-                    } else if (relay_pipe.enabled and direction.pipe != null) {
-                        const pipe = &direction.pipe.?;
+                    } else if (relay_pipe.enabled and borrow != null) {
+                        const pipe = &borrow.?;
                         std.debug.assert(n <= pipe.pending);
                         pipe.pending -= n;
                         pipe.read_paused = false;
@@ -360,24 +357,24 @@ pub const Connection = struct {
             }
             // Do not read ahead after yielding this direction's send budget.
             // LT source readiness resumes the queue, including a pending EOF.
-            if ((!forward or self.stage == null) and direction.canRead() and !read_blocked and calls < relay_call_budget and sent < relay_byte_budget and
-                (write_blocked or direction.queued() < relay_byte_budget - sent))
+            if ((!forward or self.stage == null) and direction.canRead(borrow) and !read_blocked and calls < relay_call_budget and sent < relay_byte_budget and
+                (write_blocked or direction.queued(borrow) < relay_byte_budget - sent))
             {
                 // Drain this direction's ring debt first, then resume splice
                 // in the same callback. Variable read sizes and fairness must
                 // not strand a bulk stream on the copying path after one spill.
-                if (relay_pipe.enabled and self.stage == null and direction.pipe == null and direction.buffer.len == 0 and
+                if (relay_pipe.enabled and self.stage == null and borrow == null and direction.buffer.len == 0 and
                     direction.splice_eligible and !self.pipe_failed)
                 {
                     if (io.openRelayPipes(direction.buffer.data.len)) |pipes|
-                        direction.pipe = .{ .handle = pipes[if (forward) @as(usize, 0) else 1] }
+                        borrow = .{ .handle = pipes[if (forward) @as(usize, 0) else 1] }
                     else
                         self.pipe_failed = true;
                 }
                 calls += 1;
-                const room = if (write_blocked) std.math.maxInt(usize) else relay_byte_budget - sent - direction.queued();
-                const result = if (relay_pipe.enabled and direction.pipe != null)
-                    io.spliceRead(source, direction.pipe.?.handle.fds[1], @min(room, direction.pipe.?.handle.capacity - direction.pipe.?.pending))
+                const room = if (write_blocked) std.math.maxInt(usize) else relay_byte_budget - sent - direction.queued(borrow);
+                const result = if (relay_pipe.enabled and borrow != null)
+                    io.spliceRead(source, borrow.?.handle.fds[1], @min(room, borrow.?.handle.capacity - borrow.?.pending))
                 else
                     io.recv(source, direction.buffer.writable()[0..@min(room, direction.buffer.writable().len)]);
                 const n = switch (result) {
@@ -392,8 +389,8 @@ pub const Connection = struct {
                         // Pipe page slots can fill before its byte capacity.
                         // Pending output guarantees redispatch on the target;
                         // retry source input only after a successful drain.
-                        if (relay_pipe.enabled and direction.pipe != null and direction.pipe.?.pending != 0)
-                            direction.pipe.?.read_paused = true;
+                        if (relay_pipe.enabled and borrow != null and borrow.?.pending != 0)
+                            borrow.?.read_paused = true;
                         io.metrics.add("pump_read_again", 1);
                         break :blk 0;
                     },
@@ -402,9 +399,9 @@ pub const Connection = struct {
                     if (n == 0) {
                         direction.eof = true;
                         io.metrics.add("pump_eof", 1);
-                    } else if (relay_pipe.enabled and direction.pipe != null) {
-                        std.debug.assert(n <= direction.pipe.?.handle.capacity - direction.pipe.?.pending);
-                        direction.pipe.?.pending += n;
+                    } else if (relay_pipe.enabled and borrow != null) {
+                        std.debug.assert(n <= borrow.?.handle.capacity - borrow.?.pending);
+                        borrow.?.pending += n;
                         direction.short_reads = if (n < short_read_bytes) @min(direction.short_reads + 1, short_read_limit) else 0;
                         self.activity_ms = now;
                     } else {
@@ -421,7 +418,7 @@ pub const Connection = struct {
                     progress = true;
                 }
             }
-            if (direction.eof and direction.queued() == 0 and (!forward or self.stage == null) and !direction.fin) {
+            if (direction.eof and direction.queued(borrow) == 0 and (!forward or self.stage == null) and !direction.fin) {
                 switch (io.shutdown(target)) {
                     .ok => {},
                     .err => |err| {
@@ -439,7 +436,7 @@ pub const Connection = struct {
                 direction.fin = true;
             }
             if (!progress) {
-                if (metrics.enabled and !direction.eof and !direction.canRead()) io.metrics.add("pump_buffer_full", 1);
+                if (metrics.enabled and !direction.eof and !direction.canRead(borrow)) io.metrics.add("pump_buffer_full", 1);
                 if (!read_blocked and !write_blocked) io.metrics.add("pump_no_work", 1);
                 break;
             }
@@ -449,9 +446,7 @@ pub const Connection = struct {
         return true;
     }
 
-    fn reclaimPipe(self: *Connection, io: anytype, direction: *Direction, forward: bool, counts: *Counters) void {
-        const pipe = direction.pipe orelse return;
-        direction.pipe = null;
+    fn reclaimPipe(self: *Connection, io: anytype, direction: *Direction, forward: bool, counts: *Counters, pipe: *const relay_pipe.Borrowed) void {
         if (pipe.pending == 0) return;
         std.debug.assert(direction.buffer.len == 0 and pipe.pending <= direction.buffer.data.len);
         var copied: usize = 0;
@@ -482,11 +477,11 @@ pub const Connection = struct {
             .connecting => if (backend) .{ .write = true } else .{},
             .closed => .{},
             .relaying => if (backend) .{
-                .read = self.to_client.canRead(),
-                .write = self.stage != null or self.to_backend.queued() != 0,
+                .read = self.to_client.canRead(no_borrow),
+                .write = self.stage != null or self.to_backend.buffer.len != 0,
             } else .{
-                .read = self.stage == null and self.to_backend.canRead(),
-                .write = self.to_client.queued() != 0,
+                .read = self.stage == null and self.to_backend.canRead(no_borrow),
+                .write = self.to_client.buffer.len != 0,
             },
         };
     }
