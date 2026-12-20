@@ -325,6 +325,10 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
         while (clock.now(io).nanoseconds < attempt_deadline.nanoseconds) {
             var incoming: [max_messages]net.IncomingMessage = @splat(.init);
             const recv_err, const received = socket.receiveManyTimeout(io, &incoming, &receive_storage, .{}, timeout);
+            if (recv_err) |err| if (err == error.Canceled) return err;
+            // A retry boundary controls sending. Only the absolute lookup
+            // deadline invalidates a batch already returned by the socket.
+            if (clock.now(io).nanoseconds >= deadline.nanoseconds) return error.NameServerFailure;
             for (incoming[0..received]) |*message| {
                 const reply = message.data;
                 if (message.flags.trunc or reply.len < 12) continue;
@@ -339,11 +343,7 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
                 remaining -= 1;
                 if (remaining == 0) break :send;
             }
-            if (recv_err) |err| switch (err) {
-                error.Canceled => return err,
-                error.Timeout => continue :send,
-                else => continue,
-            };
+            if (recv_err) |err| if (err == error.Timeout) continue :send;
         }
     } else return error.NameServerFailure;
 
@@ -431,7 +431,7 @@ test "DNS completion distinguishes NODATA from incomplete or mismatched response
 test "DNS batches preserve unsent queries and enforce absolute retry deadlines" {
     const ReadyDns = struct {
         const Self = @This();
-        const Reply = enum { wrong_id, duplicate_a, partial_send, servfail };
+        const Reply = enum { wrong_id, duplicate_a, partial_send, late_complete, servfail };
 
         reply: Reply,
         time_ns: i96 = 0,
@@ -494,7 +494,8 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                     self.receives += 1;
                     self.time_ns += if (self.reply == .partial_send) @as(i96, std.time.ns_per_ms) else 600 * std.time.ns_per_ms;
                     var packet: [280]u8 = undefined;
-                    const kind: HostName.DnsRecord = if (self.reply == .partial_send and self.receives == 2) .AAAA else .A;
+                    const complete = self.reply == .partial_send or self.reply == .late_complete;
+                    const kind: HostName.DnsRecord = if (complete and self.receives == 2) .AAAA else .A;
                     const request = query(&packet, "backend.example.test", kind, .{ 0, 0 }) catch unreachable;
                     const data = receive.data_buffer[0..request.len];
                     @memcpy(data, request);
@@ -502,10 +503,8 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                     // Io.failing supplies zero random bytes, so the A ID is zero.
                     if (self.reply == .wrong_id) @memset(data[0..2], 0xff);
                     if (self.reply == .servfail) data[3] = 2;
-                    if (self.reply == .partial_send) {
-                        if (self.receives > self.backup_queries) return error.Canceled;
-                        data[1] = @intCast(self.receives - 1);
-                    }
+                    if (self.reply == .partial_send and self.receives > self.backup_queries) return error.Canceled;
+                    if (kind == .AAAA) data[1] = 1;
                     receive.message_buffer[0].from = .{ .ip4 = .loopback(53) };
                     receive.message_buffer[0].data = data;
                     receive.message_buffer[0].flags = @bitCast(@as(u8, 0));
@@ -519,7 +518,7 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
         }
     };
 
-    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a, .partial_send, .servfail }) |reply| {
+    for ([_]ReadyDns.Reply{ .wrong_id, .duplicate_a, .partial_send, .late_complete, .servfail }) |reply| {
         for ([_]u32{ 1, 2 }) |attempts| {
             var fake: ReadyDns = .{ .reply = reply };
             const io: Io = .{ .userdata = &fake, .vtable = &ReadyDns.vtable };

@@ -186,8 +186,9 @@ records before committing an address. Accept question-only NODATA (RFC 2308
 section 2.2). Truncation, invalid framing and SERVFAIL leave the question open to other
 answers in that round. Retry only outstanding questions in the next round.
 Clamp each retry deadline to that overall deadline and check the clock before
-every receive batch: ready datagrams can complete an I/O operation even after its
-timeout expires. Process the returned messages before handling the batch error
+and after each receive batch. Reject batches returned at or beyond the absolute
+lookup deadline. A retry boundary alone does not invalidate a reply because ready datagrams can complete an I/O operation even after its
+timeout expires. Process timely messages before handling non-cancellation errors
 because a later receive can fail after earlier datagrams succeeded.
 Discarded packets, duplicate answers and immediate receive errors
 must not keep a retry alive indefinitely. Exhaustion returns `NameServerFailure`.

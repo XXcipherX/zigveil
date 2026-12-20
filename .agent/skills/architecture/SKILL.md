@@ -70,7 +70,8 @@ absolute names; skip invalid/overlong search candidates without querying them.
 Keep hosts parsing bounded by field length. Match complete aliases across reader
 refills, ignore comments and preserve the last line even without a newline.
 Each queried name has an absolute DNS deadline; clamp retry deadlines to it and
-check time before every receive batch. Queued discarded replies cannot extend lookup.
+check time before and after each receive. A final batch returned at or past
+the lookup deadline cannot complete the lookup, even with both valid answers.
 
 ## State transitions
 
