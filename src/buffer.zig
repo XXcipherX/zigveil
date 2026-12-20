@@ -10,8 +10,19 @@ pub const Buffer = struct {
         return self.data[self.head..][0..@min(self.len, self.data.len - self.head)];
     }
 
+    // Every offset is at most one capacity. Subtract the remaining span
+    // first so wrapping needs no division or overflowing head + offset.
+    fn advance(self: *const Buffer, offset: usize) usize {
+        const span = self.data.len - self.head;
+        return if (offset >= span) offset - span else self.head + offset;
+    }
+
+    pub fn writeIndex(self: *const Buffer) usize {
+        return self.advance(self.len);
+    }
+
     pub fn writable(self: *Buffer) []u8 {
-        const tail = (self.head + self.len) % self.data.len;
+        const tail = self.writeIndex();
         return self.data[tail..][0..@min(self.data.len - self.len, self.data.len - tail)];
     }
 
@@ -25,9 +36,30 @@ pub const Buffer = struct {
         self.len -= count;
         // An empty queue has no borrowed data. Reuse its full contiguous span
         // rather than splitting the next read at the previous short-send head.
-        self.head = if (self.len == 0) 0 else (self.head + count) % self.data.len;
+        self.head = if (self.len == 0) 0 else self.advance(count);
     }
 };
+
+test "single wrap matches modulo for all small ring states and partial consumes" {
+    var bytes: [17]u8 = undefined;
+    for (1..bytes.len + 1) |capacity| {
+        for (0..capacity) |head| {
+            for (0..capacity + 1) |len| {
+                var ring: Buffer = .{ .data = bytes[0..capacity], .head = head, .len = len };
+                const tail = (head + len) % capacity;
+                try std.testing.expectEqual(tail, ring.writeIndex());
+                try std.testing.expectEqual(@min(capacity - len, capacity - tail), ring.writable().len);
+                for (0..len + 1) |count| {
+                    var copy = ring;
+                    copy.consumed(count);
+                    const expected = if (count == len) 0 else (head + count) % capacity;
+                    try std.testing.expectEqual(expected, copy.head);
+                    try std.testing.expectEqual(len - count, copy.len);
+                }
+            }
+        }
+    }
+}
 
 test "partial consumption, wrap and bounded backpressure" {
     var bytes: [8]u8 = undefined;

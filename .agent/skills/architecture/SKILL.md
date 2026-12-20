@@ -103,7 +103,8 @@ headroom before connecting, including the full reserve for known routes. Count
 counters. Unsupported metadata rejects, exact query errno uses client/socket-error
 accounting, and pooled init clears header state.
 
-Each ring is independently bounded. Full ring disables that source read; nonempty
+Each ring is independently bounded. Head advances and write offsets never
+exceed one capacity. Use a single wrap, including for non-power-of-two fixtures. Full ring disables that source read; nonempty
 ring/prefix enables destination OUT. Empty output never keeps OUT subscribed.
 RDHUP/HUP is a hint, recv(0) is EOF. EOF plus drained debt causes one SHUT_WR;
 reverse traffic remains allowed. Both FIN halves finish normally; errors close

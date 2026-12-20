@@ -375,8 +375,10 @@ pub const Connection = struct {
                 const room = if (write_blocked) std.math.maxInt(usize) else relay_byte_budget - sent - direction.queued(borrow);
                 const result = if (relay_pipe.enabled and borrow != null)
                     io.spliceRead(source, borrow.?.handle.fds[1], @min(room, borrow.?.handle.capacity - borrow.?.pending))
-                else
-                    io.recv(source, direction.buffer.writable()[0..@min(room, direction.buffer.writable().len)]);
+                else read: {
+                    const writable = direction.buffer.writable();
+                    break :read io.recv(source, writable[0..@min(room, writable.len)]);
+                };
                 const n = switch (result) {
                     .ok => |n| n,
                     .err => |err| blk: {
@@ -409,7 +411,7 @@ pub const Connection = struct {
                         // workload. Enter the pipe path only after a large
                         // opaque read, never because the ClientHello was large.
                         if (relay_pipe.enabled and n >= bulk_read_bytes) direction.splice_eligible = true;
-                        if (metrics.enabled and (direction.buffer.head + direction.buffer.len) % direction.buffer.data.len + n == direction.buffer.data.len)
+                        if (metrics.enabled and direction.buffer.writeIndex() + n == direction.buffer.data.len)
                             io.metrics.add("ring_wrap", 1);
                         direction.buffer.produced(n);
                         if (metrics.enabled and direction.buffer.len == direction.buffer.data.len) io.metrics.add("ring_full", 1);
