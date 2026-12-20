@@ -183,6 +183,8 @@ INFO traffic and explicit totals are process aggregates. SIGUSR1 also emits
 carry `worker`. SIGUSR2 changes every worker to the same level before announcing
 the change. Log writes are serialized as complete bounded lines, with no log lock
 on recv/send/splice. Slow stderr still causes logging backpressure.
+If the reader of a stderr pipe exits, failed log writes are dropped and the
+daemon continues serving.
 Live snapshots cover nearby owner sampling times, not one atomic instant.
 Final totals after joins are complete. The uncommon errno gauge reports the
 latest published fatal cause and is never added across workers.

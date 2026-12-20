@@ -165,7 +165,7 @@ class Origin:
 
 
 class Daemon:
-    def __init__(self, backend, launch_prefix=(), **overrides):
+    def __init__(self, backend, launch_prefix=(), stderr=None, **overrides):
         self.directory = tempfile.TemporaryDirectory()
         self.port = free_port()
         self.config = {"listen": f"127.0.0.1:{self.port}",
@@ -181,7 +181,7 @@ class Daemon:
         path.write_text(json.dumps(self.config), encoding="utf-8")
         self.log_path = Path(self.directory.name) / "stderr.log"
         self.log_file = self.log_path.open("wb")
-        self.process = subprocess.Popen([*launch_prefix, BINARY, str(path)], stderr=self.log_file)
+        self.process = subprocess.Popen([*launch_prefix, BINARY, str(path)], stderr=self.log_file if stderr is None else stderr)
         # Read kernel listener state without opening a probe connection or relying
         # on INFO output; warn/error/none must start silently too.
         try:
@@ -288,6 +288,17 @@ class Integration(unittest.TestCase):
             self.assertEqual(b"", sock.recv(1))
         except ConnectionResetError:
             pass
+
+    def test_closed_stderr_pipe_survives_logging_and_stop(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as broken, Origin() as origin:
+            result = subprocess.run([BINARY, "--version"], stderr=broken, timeout=5)
+            self.assertEqual(0, result.returncode)
+            with Daemon(origin.address, stderr=broken) as proxy, proxy.connect() as client:
+                wire = hello()
+                client.sendall(wire)
+                self.assertEqual(wire, exact(client, len(wire)))
 
     def test_sigterm_without_connections_exits_and_releases_port(self):
         with Origin() as origin, Daemon(origin.address) as proxy:

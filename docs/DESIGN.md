@@ -101,7 +101,7 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | `linux_io.zig` | Socket/clock/address syscall boundary and diagnostics |
 | `relay_pipe.zig` | Owner-local pipe handles and callback-local borrowed debt |
 | `runtime.zig` | Multi-owner startup gate, signal coordination, snapshots, stop/join |
-| `signals.zig` | Process signal mask, signalfd and scoped SIGPIPE disposition |
+| `signals.zig` | Process signal mask, signalfd and process-wide SIGPIPE disposition |
 | `worker_control.zig` | Cold eventfd commands, snapshot publication and complete log writer |
 | `io_result.zig` | Value result carrying an exact Linux errno; socket side and operation types |
 | `counters.zig` | Single-owner counters, error dimensions and bounded stats formatting |
@@ -349,8 +349,9 @@ replacing the connection-wide check. No new allocation, pipe, queue or syscall i
 added by selection itself; actual CPU/throughput effects depend on traffic.
 Pipe allocation failure remains connection-wide because the serving owner's
 shared pair is unavailable to both directions. The shared pipes remain
-owned by Io and close once at server teardown. SIGPIPE is ignored only for the
-serving lifetime so splice EPIPE follows ordinary typed failure accounting.
+owned by Io and close once at server teardown. Ignore SIGPIPE at executable
+entry so both splice and stderr pipe failures return EPIPE in every build.
+Socket errors retain typed accounting. Failed log writes stop at the sink.
 
 On a previously connected TCP socket Linux
 [inet_shutdown](https://github.com/torvalds/linux/blob/master/net/ipv4/af_inet.c)

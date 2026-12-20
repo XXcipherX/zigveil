@@ -2,12 +2,16 @@
 const std = @import("std");
 const linux = std.os.linux;
 const net = @import("linux_io.zig");
-const splice = @import("relay_pipe.zig").enabled;
+// stderr can be a pipe even in buffered-only builds. Cover CLI output,
+// serving, and fatal errors logged after the signalfd scope has closed.
+pub fn ignoreSigpipe() !void {
+    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    if (linux.errno(linux.sigaction(.PIPE, &ignore, null)) != .SUCCESS) return error.SigpipeIgnoreFailed;
+}
 
 pub const Signals = struct {
     fd: i32,
     previous_mask: linux.sigset_t,
-    previous_sigpipe: if (splice) linux.Sigaction else void,
 
     pub fn init() !Signals {
         var mask = linux.sigemptyset();
@@ -21,13 +25,7 @@ pub const Signals = struct {
         const rc = linux.signalfd(-1, &mask, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC);
         if (linux.errno(rc) != .SUCCESS) return error.SignalFdFailed;
         const fd: i32 = @intCast(rc);
-        errdefer net.close(fd);
-        var previous_sigpipe: if (splice) linux.Sigaction else void = undefined;
-        if (splice) {
-            const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
-            if (linux.errno(linux.sigaction(.PIPE, &ignore, &previous_sigpipe)) != .SUCCESS) return error.SigpipeIgnoreFailed;
-        }
-        return .{ .fd = fd, .previous_mask = previous_mask, .previous_sigpipe = previous_sigpipe };
+        return .{ .fd = fd, .previous_mask = previous_mask };
     }
 
     pub fn deinit(self: *Signals) void {
@@ -38,7 +36,6 @@ pub const Signals = struct {
             if (signo == null) break;
         }
         net.close(self.fd);
-        if (splice) _ = linux.sigaction(.PIPE, &self.previous_sigpipe, null);
         _ = linux.sigprocmask(linux.SIG.SETMASK, &self.previous_mask, null);
     }
 

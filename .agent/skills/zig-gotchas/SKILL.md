@@ -94,8 +94,8 @@ zero-window stalls and overrides the keepalive failure threshold after a probe,
 without changing probe cadence. Current SYN retry code may also consult it;
 retain absolute connect/prefix deadlines. Kernel probes do not refresh idle I/O.
 EINTR retries I/O, not Linux close. MSG_NOSIGNAL makes EPIPE an ordinary error.
-Splice has no MSG_NOSIGNAL flag: Signals scopes SIGPIPE ignore/restore while the
-shared path is enabled. Use nonblocking pipe/socket ends and null splice offsets.
+Neither splice nor stderr writes have MSG_NOSIGNAL. Ignore SIGPIPE at process
+entry for all builds, including buffered-only and CLI output. Use nonblocking pipe/socket ends and null splice offsets.
 A pipe can exhaust page slots before its byte capacity; source EAGAIN with debt
 pauses reads until a successful write. Reclaim all pending bytes before returning
 to epoll, including fatal/yield exits; teardown never closes borrowed handles.

@@ -8,6 +8,7 @@ const Runtime = @import("runtime.zig").Runtime;
 
 // Minimal keeps startup I/O explicit; hostname resolution ends before serving.
 pub fn main(init: std.process.Init.Minimal) u8 {
+    @import("signals.zig").ignoreSigpipe() catch return 1;
     var log: Logger = .{};
     run(init, &log) catch |err| {
         if (err != error.ConfigReadFailed and err != error.ConfigValidationFailed)
