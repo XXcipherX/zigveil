@@ -29,7 +29,7 @@ Read the relevant project guides before changing behavior:
 9. Each serving loop owns its mutable dataplane state. Workers never share sockets,
    rings, pools, timers or splice borrows. Process control and complete log writes
    are cold synchronization only; no payload handoff or atomic byte counters.
-   Startup lookup workers must finish before any listener is bound.
+   Synchronous startup lookups must finish before any listener is bound.
    DNS receive drains obey absolute retry/lookup deadlines even while data is ready.
 10. Keep docs/config/test expectations aligned with implemented behavior.
 11. Preserve exact Linux errno by value. Count fatal I/O once, with one actual

@@ -195,14 +195,12 @@ mapped IPv4 counts as IPv4. The selected address is checked for unicast and self
 targets before it can enter a route. There is no reachability probe, rotation,
 connect failover or TTL refresh. A restart applies DNS changes.
 
-A lazy `std.Io.Threaded` instance permits at most one startup lookup worker. The
-caller drains a fixed 16-result queue while lookup runs, so a large hosts/DNS answer
-list cannot block on an undrained queue or grow memory. Only the first address of
-each family is retained. The lookup future is joined before its name buffer/queue
-leave scope, and the worker is joined and resolver resources released before
-`Server.init`. Numeric-only startup does not initialize this instance. Compilation
-permits that startup worker; no lookup worker, DNS context or DNS allocation reaches
-the serving path. All owners share the resolved immutable endpoint snapshot.
+The startup thread streams hosts and DNS results into two optional addresses,
+retaining only the first of each family. Storage stays constant with answer count.
+Linux timed datagram operations use poll directly. This avoids a result queue and
+a scheduling race when a completed future still occupies a limited worker pool.
+Numeric-only startup skips I/O initialization. The lazy `std.Io.Threaded` instance
+is destroyed before bind. All owners share the resolved immutable endpoints.
 
 Each connection owns two ring slices throughout its life. The prefix slice is sent
 directly before any later client bytes. It is not copied into a relay ring. The

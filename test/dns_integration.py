@@ -157,6 +157,18 @@ class DnsIntegration(unittest.TestCase):
                         self.transfer(proxy)
                 self.assertEqual(set() if hosts else {("backend.example.test", 1), ("backend.example.test", 28)}, set(dns.requests))
 
+    def test_sequential_hostnames_share_one_synchronous_resolver(self):
+        with NameServer() as dns, namespace(dns) as prefix, Origin() as origin:
+            names = [f"service{i}.example.test" for i in range(8)]
+            for name in names:
+                dns.records[name] = ["127.0.0.1"]
+            routes = [{"sni": "example.com" if i == 0 else f"site{i}.test",
+                       "backend": f"{name}:{origin.port}"} for i, name in enumerate(names[:-1])]
+            with Daemon(origin.address, launch_prefix=prefix, routes=routes,
+                        fallback=f"{names[-1]}:{origin.port}") as proxy:
+                self.transfer(proxy)
+                self.assertEqual({(name, kind) for name in names for kind in (1, 28)}, set(dns.requests))
+
     def test_large_hosts_answer_list_is_drained_without_dns_or_worker_leaks(self):
         with NameServer() as dns, Origin() as origin:
             hosts = "127.0.0.1 backend.example.test\n" * 100

@@ -129,7 +129,7 @@ captures and controlled comparative benchmarks remain separate verification work
 environment. A private mount namespace supplies controlled hosts/resolver files
 without modifying the runner's files. The local UDP fixture supplies A/AAAA, many
 answers, IPv6-only, NXDOMAIN and self-target cases. Tests require unchanged routes
-after a DNS answer changes, more hosts results than fit in the fixed queue, exact
+after a DNS answer changes, large hosts lists, sequential names, exact
 stream bytes, clean FIN and a single serving thread after resolver teardown.
 No external DNS service is required. CI runs this suite in both build modes on
 both architectures. The ordinary integration suite also checks localhost routes

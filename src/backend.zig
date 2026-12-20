@@ -37,30 +37,6 @@ pub const Endpoint = union(enum) {
     }
 };
 
-const Selection = struct {
-    ip4: ?Address = null,
-    ip6: ?Address = null,
-
-    fn add(self: *Selection, address: Address) void {
-        const effective = switch (address) {
-            .ip4 => address,
-            .ip6 => |ip6| Address.fromIp6(ip6),
-        };
-        switch (effective) {
-            .ip4 => if (self.ip4 == null) {
-                self.ip4 = address;
-            },
-            .ip6 => if (self.ip6 == null) {
-                self.ip6 = address;
-            },
-        }
-    }
-
-    fn result(self: Selection) !Address {
-        return self.ip4 orelse self.ip6 orelse return error.NoAddressReturned;
-    }
-};
-
 pub const Resolver = struct {
     threaded: ?std.Io.Threaded = null,
 
@@ -70,29 +46,16 @@ pub const Resolver = struct {
     }
 
     pub fn resolve(self: *Resolver, host: HostName, port: u16) !Address {
-        // Lazy initialization leaves numeric-only startup unchanged. One worker
-        // lets the caller drain bounded results even for large /etc/hosts lists.
+        // Linux timed datagram batches use poll directly on this thread.
         if (self.threaded == null) self.threaded = std.Io.Threaded.init(std.heap.page_allocator, .{
             .async_limit = .nothing,
-            .concurrent_limit = .limited(1),
+            .concurrent_limit = .nothing,
         });
         const io = self.threaded.?.io();
-        var name_buffer: [254]u8 = undefined;
+        var name_buffer: [HostName.max_len]u8 = undefined;
         for (host.bytes, name_buffer[0..host.bytes.len]) |c, *dest| dest.* = std.ascii.toLower(c);
         const name: HostName = .{ .bytes = name_buffer[0..host.bytes.len] };
-        var results_buffer: [16]Address = undefined;
-        var results: std.Io.Queue(Address) = .init(&results_buffer);
-        var lookup = try io.concurrent(startup_dns.lookup, .{ name, io, &results, port });
-        defer lookup.cancel(io) catch {};
-        var selection: Selection = .{};
-        while (results.getOne(io)) |address| {
-            selection.add(address);
-        } else |err| switch (err) {
-            error.Closed => {},
-            else => return err,
-        }
-        try lookup.await(io);
-        return selection.result();
+        return startup_dns.lookup(name, io, port);
     }
 };
 
@@ -115,22 +78,4 @@ test "backend literals and hostnames require a port and reject URLs" {
     for (0..127) |i| long_endpoint[i * 2 + 1] = '.';
     @memcpy(long_endpoint[255..], ":443");
     try std.testing.expectError(error.InvalidBackendAddress, Endpoint.parse(&long_endpoint));
-}
-
-test "resolved selection prefers the first IPv4 otherwise the first IPv6" {
-    var selection: Selection = .{};
-    try std.testing.expectError(error.NoAddressReturned, selection.result());
-    const first6 = try Address.parseLiteral("[2001:db8::10]:443");
-    selection.add(first6);
-    selection.add(try Address.parseLiteral("[2001:db8::20]:443"));
-    try std.testing.expect(std.meta.eql(first6, try selection.result()));
-    const first4 = try Address.parseLiteral("203.0.113.10:443");
-    selection.add(first4);
-    selection.add(try Address.parseLiteral("203.0.113.20:443"));
-    try std.testing.expect(std.meta.eql(first4, try selection.result()));
-    var mapped: Selection = .{};
-    mapped.add(first6);
-    const alias = try Address.parseLiteral("[::ffff:203.0.113.10]:443");
-    mapped.add(alias);
-    try std.testing.expect(std.meta.eql(alias, try mapped.result()));
 }

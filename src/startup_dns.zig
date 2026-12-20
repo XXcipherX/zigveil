@@ -3,17 +3,46 @@ const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
 const HostName = net.HostName;
-const Results = Io.Queue(net.IpAddress);
+const Address = net.IpAddress;
 
-pub fn lookup(name: HostName, io: Io, results: *Results, port: u16) !void {
-    defer results.close(io);
+const Selection = struct {
+    ip4: ?Address = null,
+    ip6: ?Address = null,
+
+    fn add(self: *Selection, address: Address) void {
+        const effective = switch (address) {
+            .ip4 => address,
+            .ip6 => |ip6| Address.fromIp6(ip6),
+        };
+        switch (effective) {
+            .ip4 => if (self.ip4 == null) {
+                self.ip4 = address;
+            },
+            .ip6 => if (self.ip6 == null) {
+                self.ip6 = address;
+            },
+        }
+    }
+
+    fn result(self: Selection) !Address {
+        return self.ip4 orelse self.ip6 orelse return error.NoAddressReturned;
+    }
+};
+
+pub fn lookup(name: HostName, io: Io, port: u16) !Address {
+    var selection: Selection = .{};
+    try collect(name, io, &selection, port);
+    return selection.result();
+}
+
+fn collect(name: HostName, io: Io, results: *Selection, port: u16) !void {
     if (try lookupHosts(name, io, results, port)) return;
     const localhost = if (std.mem.endsWith(u8, name.bytes, ".")) "localhost." else "localhost";
     if (std.mem.endsWith(u8, name.bytes, localhost) and
         (name.bytes.len == localhost.len or name.bytes[name.bytes.len - localhost.len - 1] == '.'))
     {
-        try results.putOne(io, .{ .ip6 = .loopback(port) });
-        try results.putOne(io, .{ .ip4 = .loopback(port) });
+        results.add(.{ .ip6 = .loopback(port) });
+        results.add(.{ .ip4 = .loopback(port) });
         return;
     }
 
@@ -45,7 +74,7 @@ fn searchName(buffer: *[HostName.max_len]u8, name: []const u8, suffix: []const u
     return HostName.init(buffer[0 .. name.len + 1 + suffix.len]) catch null;
 }
 
-fn lookupHosts(name: HostName, io: Io, results: *Results, port: u16) !bool {
+fn lookupHosts(name: HostName, io: Io, results: *Selection, port: u16) !bool {
     const file = Io.Dir.openFileAbsolute(io, "/etc/hosts", .{}) catch |err| switch (err) {
         error.FileNotFound, error.NotDir, error.AccessDenied => return false,
         else => return err,
@@ -78,7 +107,7 @@ fn lookupHosts(name: HostName, io: Io, results: *Results, port: u16) !bool {
         if (len != 0) {
             if (address) |ip| {
                 if (len <= field.len and std.ascii.eqlIgnoreCase(field[0..len], name.bytes)) {
-                    try results.putOne(io, ip);
+                    results.add(ip);
                     found = true;
                     skip_rest = true;
                 }
@@ -122,7 +151,7 @@ fn query(buffer: *[280]u8, name_with_root: []const u8, record: HostName.DnsRecor
     return buffer[0 .. position + 5];
 }
 
-fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: *Results, port: u16) !void {
+fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: *Selection, port: u16) !void {
     var ids: [4]u8 = undefined;
     io.random(&ids);
     if (std.mem.eql(u8, ids[0..2], ids[2..4])) ids[3] ^= 1;
@@ -240,11 +269,29 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
                 .AAAA => if (data.len == 16) .{ .ip6 = .{ .bytes = data[0..16].*, .port = port } } else return error.InvalidDnsAAAARecord,
                 else => continue,
             };
-            try results.putOne(io, address);
+            results.add(address);
             found = true;
         }
     }
     if (!found) return error.NoAddressReturned;
+}
+
+test "resolved selection prefers the first IPv4 otherwise the first IPv6" {
+    var selection: Selection = .{};
+    try std.testing.expectError(error.NoAddressReturned, selection.result());
+    const first6 = try Address.parseLiteral("[2001:db8::10]:443");
+    selection.add(first6);
+    selection.add(try Address.parseLiteral("[2001:db8::20]:443"));
+    try std.testing.expect(std.meta.eql(first6, try selection.result()));
+    const first4 = try Address.parseLiteral("203.0.113.10:443");
+    selection.add(first4);
+    selection.add(try Address.parseLiteral("203.0.113.20:443"));
+    try std.testing.expect(std.meta.eql(first4, try selection.result()));
+    var mapped: Selection = .{};
+    mapped.add(first6);
+    const alias = try Address.parseLiteral("[::ffff:203.0.113.10]:443");
+    mapped.add(alias);
+    try std.testing.expect(std.meta.eql(alias, try mapped.result()));
 }
 
 test "search candidates stay inside DNS and storage limits" {
@@ -373,8 +420,7 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                 .search_len = 0,
             };
             rc.nameservers_buffer[0] = .{ .ip4 = .loopback(53) };
-            var result_storage: [1]net.IpAddress = undefined;
-            var results: Results = .init(&result_storage);
+            var results: Selection = .{};
             if (reply == .partial_send) {
                 rc.nameservers_len = 2;
                 rc.nameservers_buffer[0] = .{ .ip4 = .loopback(54) };

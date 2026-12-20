@@ -11,7 +11,7 @@ description: Zig 0.17.1 API and Linux syscall details relevant to this project's
 - `init.args.toSlice(allocator)`: startup-owned argument slices.
 - `std.Io.net.IpAddress.parseLiteral`: IPv4 `IP:port`, IPv6 `[IP]:port`.
 - `startup_dns.lookup`: project-owned bounded lookup using Zig networking/DNS types;
-  join its future before releasing buffers. Drain the bounded queue while it produces.
+  accumulate the first address of each family directly on the caller.
 - `std.os.linux`: raw errno-encoded syscall results; always call `linux.errno(rc)`.
 - `std.Build.createModule` plus `addExecutable(.{ .root_module = ... })`.
 - `std.json.parseFromSlice`: reject unknown fields; retain parsed owner through serving.
@@ -34,8 +34,10 @@ format buffers, `std.mem.find`/`findScalar` for search and `@memmove` for overla
 exact backing integer type; it does not accept an explicit enum argument.
 Large reflected diagnostic field loops may need a bounded
 `@setEvalBranchQuota`; keep field classification at comptime.
-The startup resolver uses one explicit concurrent worker and destroys its
-`std.Io.Threaded` instance before Server.init. Do not set the executable's
+On Linux the startup resolver uses poll-backed timed operations directly and
+destroys its lazy `std.Io.Threaded` before Server.init. Avoid a concurrent task
+per name. Future completion can precede the worker's busy_count decrement, so
+a one-task pool can reject the next sequential request. Do not set the executable's
 single_threaded compile option or move resolver operations into the relay.
 Keep composed search names within HostName/DNS bounds before slicing. Pass the
 same resolver snapshot to search and transport; a separate preflight followed by
