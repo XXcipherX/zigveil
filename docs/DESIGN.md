@@ -57,8 +57,9 @@ process limits and require coordinated route tables.
 
 `runtime.zig` initializes every Server and thread before releasing a serving gate.
 Partial init/spawn failure wakes STOP and joins the started prefix before restoring
-signals or freeing controller fds. Each worker closes its listener before error
-teardown, then publishes final counters with release ordering. A failed loop stops
+signals or freeing controller fds. A failing worker closes its listener and
+publishes failure before teardown can block on logging. Only the subsequent
+finished state publishes the final counters with release ordering. A failed loop stops
 its peers. Joining also checks for failures concurrent with a stop signal.
 A failed worker makes an otherwise orderly shutdown return an error. Thirty-second heartbeat/cleanup bounds terminate a wedged process
 instead of freeing memory still owned by a thread; ordinary shutdown has no drain
@@ -407,8 +408,8 @@ Timer nodes and indices add 20 bytes per capacity slot on the supported 64-bit t
 With workers=1, SIGINT/TERM/USR1/USR2 are blocked and consumed through signalfd
 in the owning loop. Multi-owner signal flow is described above.
 The first SIGINT/SIGTERM sets a boolean stop request, removes the
-listener registration and closes the listener once. After consuming the signal
-batch, run leaves event dispatch immediately, without processing further socket
+listener registration and closes the listener once before logging the stop.
+The loop then leaves event dispatch immediately, without processing further socket
 events or timers. The existing drop path marks live slots as stopping, cancels
 their timers, removes both socket registrations, closes both fds and returns their
 staging/connection reservations. Each close decrements active and increments closed

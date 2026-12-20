@@ -18,7 +18,7 @@ const Worker = struct {
     mailbox: control.Control,
     server: Server = undefined,
     thread: std.Thread = undefined,
-    finished: std.atomic.Value(bool) = .init(false),
+    status: std.atomic.Value(enum(u8) { running, failed, finished }) = .init(.running),
     failure: ?anyerror = null,
     final_value: control.Snapshot = .{},
 
@@ -33,12 +33,18 @@ const Worker = struct {
             self.server.listener = -1;
             self.server.listener_registered = false;
         }
+        // Teardown can log through a blocked sink. Wake the controller as soon
+        // as the listener is closed, independently of final snapshot publication.
+        if (self.failure != null) {
+            self.status.store(.failed, .release);
+            control.notify(self.mailbox.reply_fd) catch {};
+        }
         self.server.deinit();
         self.log.flush();
         // Separate from requested snapshots: teardown must never overwrite a
         // snapshot while the controller is copying its published generation.
         self.final_value = .{ .counts = self.server.counts, .diagnostic = self.server.io.metrics };
-        self.finished.store(true, .release);
+        self.status.store(.finished, .release);
         control.notify(self.mailbox.reply_fd) catch {};
     }
 
@@ -227,7 +233,7 @@ pub const Runtime = struct {
 
     fn checkWorkers(self: *Runtime, now: u64) !void {
         for (self.workers[0..self.count]) |*worker| {
-            if (worker.finished.load(.acquire)) {
+            if (worker.status.load(.acquire) != .running) {
                 if (worker.failure) |failure| {
                     // Do not wait for a log mutex before broadcasting STOP:
                     // another owner may itself be stalled in its log sink.
@@ -243,11 +249,11 @@ pub const Runtime = struct {
     fn stopAndJoin(self: *Runtime) void {
         const deadline = (net.nowMs() catch std.process.exit(1)) +| control.health_timeout_ms;
         for (self.workers[0..self.count]) |*worker| {
-            if (!worker.finished.load(.acquire)) worker.mailbox.request(control.stop) catch std.process.exit(1);
+            if (worker.status.load(.acquire) == .running) worker.mailbox.request(control.stop) catch std.process.exit(1);
         }
         while (true) {
             var finished: usize = 0;
-            for (self.workers[0..self.count]) |*worker| if (worker.finished.load(.acquire)) {
+            for (self.workers[0..self.count]) |*worker| if (worker.status.load(.acquire) == .finished) {
                 finished += 1;
             };
             if (finished == self.count) break;
@@ -325,6 +331,17 @@ test "partial worker init and spawn failures join started threads and release li
         const listener = try net.listen(config.listen, false);
         net.close(listener);
     }
+}
+
+test "controller recognizes failure while final teardown is still pending" {
+    var runtime: Runtime = .{ .count = 1 };
+    const worker = &runtime.workers[0];
+    worker.id = 0;
+    worker.failure = error.InjectedWorkerFailure;
+    worker.status = .init(.failed);
+    try std.testing.expectError(error.WorkerFailed, runtime.checkWorkers(0));
+    try std.testing.expectEqual(@as(anyerror, error.InjectedWorkerFailure), runtime.failure_info.?.cause);
+    try std.testing.expect(worker.status.load(.acquire) != .finished);
 }
 
 test "stop before the next controller health check still reports a failed worker" {

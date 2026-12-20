@@ -29,7 +29,8 @@ owned `Name` values cannot refer into a recycled staging buffer.
 `runtime.zig` coordinates multiple owners only when workers > 1. Its fixed worker
 array and log writer must be initialized in place before spawn. Borrowed Config
 views share immutable routes/JSON but contain partitioned C/H; never deinit them.
-Each worker owns all Server cleanup, including its listener before error teardown.
+Each worker owns all Server cleanup. Close its listener and publish failure before
+teardown logging. Only the finished state permits consuming the final snapshot.
 The controller owns its signalfd, completion fd and each control fd until joins.
 Initialize every worker before releasing START. STOP supersedes other commands.
 Check every joined worker for a failure missed during stop. Preserve the first
@@ -159,7 +160,7 @@ value for that close record without another probe or successful-I/O work.
 All formatting is bounded and occurs after filtering; stderr writes may block.
 
 SIGTERM/SIGINT set an immediate stop request, unregister/close the listener once
-and leave event dispatch after the signal batch. Do not drive further cached
+before logging the stop and leaving event dispatch. Do not drive further cached
 socket events or expiry work. Existing drop handles hello/connect/prefix/relay:
 cancel the timer, DEL registered socket roles, close both fds, return staging and
 release the slot, updating active/closed once. Queued userspace bytes may be

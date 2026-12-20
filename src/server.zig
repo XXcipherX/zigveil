@@ -459,8 +459,9 @@ pub const Server = struct {
             } else if (info.signo == @backingInt(linux.SIG.USR2)) {
                 self.log.cycle(now, &self.counts);
             } else if (!self.stop_requested) {
-                self.log.message(.info, "stopping", "closing active connections; active={d}", .{self.counts.active});
                 try self.stop();
+                self.log.message(.info, "stopping", "closing active connections; active={d}", .{self.counts.active});
+                return;
             }
         }
     }
@@ -696,10 +697,23 @@ test "stop signals close the listener once and release every connection phase" {
     try control(server.epoll, linux.EPOLL.CTL_DEL, server.listener, 0, 0, &server.io.metrics);
     server.listener_registered = false;
     server.accept_resume_ms = std.math.maxInt(u64);
+    const StopSink = struct {
+        listener: *const i32,
+        closed_before_log: bool = false,
+        fn write(ctx: ?*anyopaque, _: []const u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.closed_before_log = self.listener.* == -1;
+        }
+    };
+    var sink: StopSink = .{ .listener = &server.listener };
+    log.sink = .{ .context = &sink, .write = StopSink.write };
+    log.level = .info;
     const stop_now = try net.nowMs();
     // Target the blocked serving thread even if the test runner owns other threads.
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.tgkill(linux.getpid(), linux.gettid(), .TERM)));
     try server.signal(stop_now);
+    try std.testing.expect(sink.closed_before_log);
+    log.level = .none;
     try std.testing.expect(server.stop_requested);
     try std.testing.expectEqual(@as(i32, -1), server.listener);
     try std.testing.expect(!server.listener_registered);
