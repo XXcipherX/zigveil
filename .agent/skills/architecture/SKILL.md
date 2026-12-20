@@ -144,7 +144,9 @@ Periodic text INFO shows
 cumulative up/down totals and rates from wrapping byte deltas over actual monotonic
 elapsed time. Round only the avg label to whole seconds (minimum 1s); retain actual
 milliseconds for rate denominators and DEBUG lifetimes. Suppress unchanged
-traffic/active gauges, even with idle connections.
+traffic/active gauges, even with idle connections. Keep pending traffic when
+INFO remains visible across a same-millisecond level change. Reset the baseline
+across muted intervals.
 Only the two forwarded-byte counters need periodic deltas. Retain the complete
 previous snapshot for JSON change detection; JSON stats retain every original
 counter. Warning/error events enter fixed batches

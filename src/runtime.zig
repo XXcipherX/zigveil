@@ -192,8 +192,9 @@ pub const Runtime = struct {
                     self.aggregate = .{};
                     for (self.workers[0..self.count]) |*worker| control.combine(&self.aggregate, worker.mailbox.value);
                     self.aggregate.counts.last_other_io_errno = self.other_errno.load(.monotonic);
-                    if (request.periodic or request.level != null) self.log.periodic(now, &self.aggregate.counts);
-                    if (request.level) |value| self.log.setLevel(value, now, &self.aggregate.counts, true);
+                    if (request.level) |value| {
+                        self.log.setLevel(value, now, &self.aggregate.counts, true);
+                    } else if (request.periodic) self.log.periodic(now, &self.aggregate.counts);
                     if (request.explicit) {
                         self.log.snapshot(&self.aggregate.counts);
                         if (metrics.enabled) {

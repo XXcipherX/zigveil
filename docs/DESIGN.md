@@ -512,7 +512,9 @@ diagnostics/debug, without automatic warnings. Other unexpected I/O errors and z
 writes remain ERROR. No reset-count threshold escalates their severity.
 Shutdown and level changes flush enabled pending batches. Disabled levels discard
 events; advancing summary baselines and resetting batches on SIGUSR2 prevents replay
-when logs resume. Raw counters never reset.
+when logs resume. When both levels include INFO, a switch with zero elapsed
+milliseconds keeps the pending traffic delta for the next sample. Raw counters
+never reset.
 The [README](../README.md#logging) defines the severity policy and signal cycle.
 
 Detailed lifecycle output is opt-in at debug and emits one final record at teardown.

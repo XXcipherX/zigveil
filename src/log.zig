@@ -293,17 +293,20 @@ pub const Logger = struct {
 
     /// A temporary runtime setting; a restart restores the configuration value.
     pub fn cycle(self: *Logger, now: u64, counts: *const Counters) void {
-        self.flush();
-        self.periodic(now, counts);
-        self.level = nextLevel(self.level);
-        self.begin(now, counts); // Do not replay errors accumulated while muted.
-        self.forceMessage(.info, "log_level", "log level changed to {s}", .{@tagName(self.level)});
+        self.setLevel(nextLevel(self.level), now, counts, true);
     }
 
     pub fn setLevel(self: *Logger, value: Level, now: u64, counts: *const Counters, announce: bool) void {
         self.flush();
+        const was_visible = self.enabled(.info);
+        if (announce) self.periodic(now, counts);
         self.level = value;
-        self.begin(now, counts);
+        if (announce and was_visible and self.enabled(.info)) {
+            // periodic owns the baseline, including an unreported zero-ms window.
+            self.warning_due_ms = now +| 1000;
+        } else {
+            self.begin(now, counts); // Never replay muted traffic.
+        }
         if (announce) self.forceMessage(.info, "log_level", "log level changed to {s}", .{@tagName(value)});
     }
 
@@ -570,6 +573,29 @@ test "level changes flush visible pending failures without replaying muted count
     const resumed = capture.slice()[muted..];
     try std.testing.expect(std.mem.find(u8, resumed, "connect_failures=") == null);
     try std.testing.expect(std.mem.find(u8, resumed, "stats |") == null);
+}
+
+test "same-millisecond visible level changes preserve one pending traffic window" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .sink = .{ .context = &capture, .write = Capture.write } };
+    var counts: Counters = .{};
+    logger.begin(100, &counts);
+    counts.bytes_client_to_backend = 1024;
+    logger.cycle(100, &counts);
+    counts.bytes_client_to_backend += 1024;
+    logger.setLevel(.info, 100, &counts, true);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "stats |") == null);
+    logger.periodic(1100, &counts);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "avg(1s): up=2.00KiB/s") != null);
+    const reported = capture.len;
+    logger.periodic(2100, &counts);
+    try std.testing.expectEqual(reported, capture.len);
+    logger.setLevel(.none, 2100, &counts, true);
+    counts.bytes_client_to_backend += 512;
+    logger.setLevel(.info, 2100, &counts, true);
+    const resumed = capture.len;
+    logger.periodic(3100, &counts);
+    try std.testing.expectEqual(resumed, capture.len);
 }
 
 test "traffic totals accumulate and rates use actual elapsed time without repeating an idle active connection" {
