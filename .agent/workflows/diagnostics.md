@@ -7,6 +7,7 @@ description: Diagnose routing, pressure, timeout and relay failures with bounded
 Validate configuration and descriptor budget first:
 
 ```sh
+zigveil --version
 zigveil --check /etc/zigveil/config.json
 systemctl status zigveil --no-pager
 journalctl -u zigveil -n 100 --no-pager
@@ -14,6 +15,15 @@ journalctl -u zigveil -f
 kill -USR1 "$PID"
 kill -USR2 "$PID"
 ```
+
+Check the latest text banner for the release, eight-digit source revision,
+compiled CPU profile and optimization mode, UTC startup time, listener and
+process limits. It also appears at warn and error. The `Buffers` value includes
+PROXY v2 headroom before rounding. Use `--check` for the exact reservation in
+bytes. The banner describes startup settings only. Use SIGUSR1 for current
+totals. JSON keeps level-filtered started events. With
+none or rotated logs use `docker exec zigveil /usr/local/bin/zigveil --version`
+to inspect the installed binary in the running container.
 
 Use an explicit PID for each process. Default info/text logs show lifecycle events,
 active connections, cumulative up/down traffic and rates over the actual displayed

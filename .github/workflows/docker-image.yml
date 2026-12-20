@@ -98,6 +98,7 @@ jobs:
             ZIG_VERSION=${{ env.ZIG_VERSION }}
             PRODUCTION_MODE=${{ inputs.production_mode }}
             ZIGVEIL_CPU=${{ matrix.cpu }}
+            ZIGVEIL_REVISION=${{ github.sha }}
           outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ matrix.cpu == 'x86_64_v3' && needs.prepare.outputs.v3_labels || needs.prepare.outputs.labels }}
           cache-from: |
@@ -112,7 +113,9 @@ jobs:
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker pull "$IMAGE@$DIGEST"
-          python3 test/docker_smoke.py --image "$IMAGE@$DIGEST"
+          profile="${{ matrix.cpu == 'x86_64_v3' && 'amd64-v3' || matrix.arch }}"
+          python3 test/docker_smoke.py --image "$IMAGE@$DIGEST" --revision "$GITHUB_SHA" \
+            --target "$profile" --mode "${{ inputs.production_mode }}"
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@v7

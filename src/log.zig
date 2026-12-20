@@ -380,6 +380,23 @@ fn wallSeconds() u64 {
     return @min(@as(u64, @intCast(time.sec)), 253402300799); // 9999-12-31
 }
 
+pub fn utcNow() [20]u8 {
+    return utcStamp(wallSeconds());
+}
+
+fn utcStamp(seconds: u64) [20]u8 {
+    const epoch: std.time.epoch.EpochSeconds = .{ .secs = seconds };
+    const date = epoch.getEpochDay().calculateYearDay();
+    const month = date.calculateMonthDay();
+    const time = epoch.getDaySeconds();
+    var stamp: [20]u8 = undefined;
+    _ = std.mem.print(&stamp, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        date.year,              month.month.numeric(),     @as(u8, month.day_index) + 1,
+        time.getHoursIntoDay(), time.getMinutesIntoHour(), time.getSecondsIntoMinute(),
+    }) catch unreachable;
+    return stamp;
+}
+
 fn render(format: Format, level: Level, comptime event: []const u8, body: []const u8, seconds: u64, out: *[line_capacity]u8) []const u8 {
     comptime {
         if (event.len > 64) @compileError("Log event name exceeds fixed prefix allowance");
@@ -389,15 +406,7 @@ fn render(format: Format, level: Level, comptime event: []const u8, body: []cons
         if (message_capacity * 6 + 192 > line_capacity) @compileError("Escaped log message exceeds line buffer");
     }
     std.debug.assert(body.len <= message_capacity);
-    const epoch: std.time.epoch.EpochSeconds = .{ .secs = seconds };
-    const date = epoch.getEpochDay().calculateYearDay();
-    const month = date.calculateMonthDay();
-    const time = epoch.getDaySeconds();
-    var stamp: [20]u8 = undefined;
-    const timestamp = std.mem.print(&stamp, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
-        date.year,              month.month.numeric(),     @as(u8, month.day_index) + 1,
-        time.getHoursIntoDay(), time.getMinutesIntoHour(), time.getSecondsIntoMinute(),
-    }) catch unreachable;
+    const timestamp = utcStamp(seconds);
     const label = switch (level) {
         .none => "NONE",
         .@"error" => "ERROR",

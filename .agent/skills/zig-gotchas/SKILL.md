@@ -31,6 +31,11 @@ Use `std.lang.Optimize` and the canonical `debug/safe/fast/small` names. The bui
 requires the exact stable release; prerelease/build suffixes are rejected.
 `standardTargetOptions` defaults to a baseline CPU model. CI passes each production
 CPU explicitly to every Zig build step; native CPU detection is an opt-in profile.
+Derive the startup and CLI profile from the executable's resolved target and CPU
+query. Distinguish baseline, x86_64_v3, native and feature overrides. Zig 0.17.1
+can reuse the configure result across invocations. Keep `b.graph.poisonCache()`
+on the automatic Git lookup path because `runFallible` does not track HEAD or
+refs. A supplied full `-Drevision` is already a configuration input.
 Reflection uses `field_names`/`field_types`/`field_attrs`, with parallel iteration
 when names and types are both needed. Use `@splat` for repeated arrays,
 `@backingInt`/`@fromBackingInt` for enum backing values, `std.mem.print` for fixed

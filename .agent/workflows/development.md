@@ -82,7 +82,11 @@ rate windows, idle suppression with active connections, fixed failure batches an
 their last-event context, bounded escaping/units and unchanged JSON counters.
 Cover hello/idle versus connect/prefix severity and one DEBUG close with lifetime,
 config-owned route and exact errno through actual sockets and artificial I/O.
-Keep daemon readiness independent of log verbosity.
+Keep daemon readiness independent of log verbosity. Cover one text banner at
+error/warn/info/debug, silence at none, no replay on level change and unchanged
+JSON startup filtering in both worker modes. Check the single leading blank
+line, rounded buffer reservation and exact `--check` bytes. Match the binary's
+revision, CPU profile and optimization mode to the checkout and image matrix.
 Shutdown changes cover SIGTERM/SIGINT with live connections and an empty listener,
 repeated signals, all four connection phases, timer/pool/fd cleanup, retained
 forwarded-byte counters/final logs and reuse of the listener port. Check shared

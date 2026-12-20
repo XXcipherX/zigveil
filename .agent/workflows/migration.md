@@ -4,6 +4,10 @@ description: Controlled binary/config or host migration for static TLS passthrou
 
 # Service upgrades and host migration
 
+For Zigveil 2.0.0, update any text log filters that expect a single INFO start
+line or silent startup at warn/error. The banner is emitted once per process.
+Existing JSON event consumers and configurations need no change.
+
 1. Preserve the current binary, commit identity and configuration for rollback.
 2. Verify the new binary's CI, exact Zig 0.17.1 version and resource contract.
 3. Validate the new config with `--check`; test each backend using the real client

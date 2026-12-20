@@ -13,6 +13,7 @@ test {
     _ = @import("backend.zig");
     _ = @import("startup_dns.zig");
     _ = @import("log.zig");
+    _ = @import("startup.zig");
     _ = @import("metrics.zig");
     _ = @import("worker_control.zig");
     _ = @import("runtime.zig");

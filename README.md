@@ -57,6 +57,16 @@ The default build uses a portable baseline CPU. Select `-Dcpu=x86_64_v3` explici
 for that x86_64 profile; `-Dcpu=native` targets the build host's CPU.
 Integration tests use Python 3 and OpenSSL; neither is required by the daemon.
 
+`zigveil --version` reports the release, the first eight hex digits of the source
+commit and the compiled CPU profile. For example, a v3 binary prints
+`zigveil 2.0.0 (a1b2c3d4, amd64-v3, Zig 0.17.1, Linux epoll)`.
+Baseline binaries report `amd64` or `arm64`. A baseline x86_64 binary still
+reports `amd64` on a v3-capable host.
+Native builds use the `-native` suffix and explicit feature overrides use `-custom`.
+In a Git checkout the build reads `HEAD`. Local edits do not change this ID.
+For a source archive, pass the full commit ID with `-Drevision=<commit>`.
+The revision reads `unknown` when Git metadata is unavailable and no ID was supplied.
+
 GitHub Actions verifies formatting, builds debug, safe and fast, runs
 deterministic unit tests in all three modes, runs parser mutations with safety
 checks, exercises real Linux sockets in debug and fast, and smoke-tests the benchmark
@@ -333,8 +343,14 @@ docker run --rm --network host --read-only \
   ghcr.io/xxcipherx/zigveil:latest
 ```
 
-For local image builds use `docker build -t zigveil .`; select safety checks with
-`--build-arg PRODUCTION_MODE=safe`. Both production modes build PIE binaries.
+CI and published images embed the workflow's commit ID. The Docker context
+excludes `.git`, so pass the revision explicitly when building a local image.
+
+```sh
+docker build --build-arg ZIGVEIL_REVISION="$(git rev-parse HEAD)" -t zigveil .
+```
+
+Select safety checks with `--build-arg PRODUCTION_MODE=safe`. Both production modes build PIE binaries.
 The runtime uses `scratch`: only the daemon and documentation example are copied
 into it. Image builds verify that the actual PIE has neither an ELF interpreter
 nor shared-library dependencies. The daemon runs directly as PID 1, with
@@ -500,11 +516,50 @@ and aligned severity labels. Set these optional JSON keys:
 "stats_interval_ms": 30000
 ```
 
-| Level | Output |
+On successful startup, `text` prints one banner per process at `error`, `warn`,
+`info` and `debug`. It starts with one blank line. For example,
+`docker logs -f zigveil` can show the following startup at `warn`.
+
+```text
+
+  ┌─ Zigveil 2.0.0 ─────────────────────────── a1b2c3d4
+  │  TCP passthrough · Linux epoll · Zig 0.17.1
+  │
+  ├─ Runtime
+  │  Target       amd64-v3 · fast
+  │  Started      2026-12-20 23:26:13 UTC
+  │  Listening    0.0.0.0:443
+  │  Workers      2
+  │
+  ├─ Routing
+  │  SNI          3 routes
+  │  Fallback     enabled · PROXY v2
+  │
+  ├─ Resources
+  │  Connections  1024
+  │  Handshakes   64
+  │  Buffers      132 MiB reserved
+  │  Timeouts     hello 5s · connect 5s · idle 5m
+  │
+  └─ Logging      warn · SIGUSR1 for statistics
+```
+
+The banner records initial settings. `Target` shows the compiled CPU profile
+and Zig optimization mode. Connections, handshakes and reserved buffer space
+cover all workers together. `Buffers` includes PROXY v2 headroom and rounds the
+total to at most two decimal places in a single binary unit. Use `--check` for
+the exact byte count. RSS and kernel memory are separate. Backend availability
+requires an actual connection. To request current totals at any level, run
+`docker kill --signal=USR1 zigveil` in another terminal. Changing the level
+does not repeat the banner. `none`, JSON logs, CLI commands and failed startup
+produce no banner. JSON keeps the process `started` event at INFO and individual
+worker starts at DEBUG.
+
+| Level | Regular log output |
 | --- | --- |
 | `error` | Fatal service errors, unexpected socket errno and zero-byte nonempty writes |
 | `warn` | Errors plus backend connect failures, connect/prefix deadlines, admission/resource pressure, metadata rejection and other network failures |
-| `info` | Warnings/errors, startup/shutdown and compact traffic summaries |
+| `info` | Warnings/errors, JSON startup event, shutdown and compact traffic summaries |
 | `debug` | Info plus one final record per admitted connection: ID, lifetime, configured route, final phase/reason and exact socket side/operation/errno |
 | `none` | No automatic daemon output |
 

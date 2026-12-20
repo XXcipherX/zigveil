@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import resource
 import signal
 import socket
@@ -24,6 +25,13 @@ IO_OPERATIONS = ("client_read_errors", "client_write_errors", "backend_read_erro
                  "client_shutdown_errors", "backend_shutdown_errors", "client_socket_errors", "backend_socket_errors")
 IO_CAUSES = ("connection_resets", "broken_pipes", "not_connected", "connection_aborts",
              "socket_timeouts", "network_errors", "other_io_errors", "zero_writes")
+
+
+def build_identity(output):
+    match = re.fullmatch(r"zigveil (2\.0\.0) \(([0-9a-fA-F]{8}|unknown), ([\w.-]+), Zig 0\.17\.1, Linux epoll\)\n", output)
+    if not match:
+        raise AssertionError(f"unexpected --version output: {output!r}")
+    return match.groups()
 
 
 def hello(name="example.com", fragment=16384, padding=0):
@@ -182,8 +190,7 @@ class Daemon:
         self.log_path = Path(self.directory.name) / "stderr.log"
         self.log_file = self.log_path.open("wb")
         self.process = subprocess.Popen([*launch_prefix, BINARY, str(path)], stderr=self.log_file if stderr is None else stderr)
-        # Read kernel listener state without opening a probe connection or relying
-        # on INFO output; warn/error/none must start silently too.
+        # Readiness is independent of verbosity, format and startup output.
         try:
             self.wait_for(self.listening)
         except BaseException:
@@ -753,6 +760,56 @@ class Integration(unittest.TestCase):
             self.assertEqual(baseline, len(os.listdir(f"/proc/{proxy.process.pid}/fd")))
             self.assert_io_dimensions(proxy.snapshot())
 
+    def test_text_startup_banner_matches_binary_and_process_config(self):
+        version = subprocess.run([BINARY, "--version"], capture_output=True, text=True, check=True, timeout=5)
+        release, revision, target = build_identity(version.stderr)
+        for level in ("error", "warn", "info", "debug", "none"):
+            with self.subTest(level=level), Daemon(
+                    "192.0.2.1:443", fallback="192.0.2.2:443", fallback_proxy_protocol=2,
+                    log_format=None, log_level=level, relay_buffer_bytes=65536,
+                    hello_timeout_ms=250, connect_timeout_ms=5000, idle_timeout_ms=0) as proxy:
+                # The acknowledgement follows startup on every owner, even at none.
+                proxy.process.send_signal(signal.SIGUSR2)
+                proxy.wait_for(lambda: "log level changed to " in proxy.logs())
+                logs = proxy.logs()
+                lines = logs.splitlines()
+                self.assertIn("log level changed to ", lines[-1])
+                if level == "none":
+                    self.assertEqual(1, len(lines))
+                    continue
+                self.assertEqual("", lines[0])
+                self.assertEqual(f"  ┌─ Zigveil {release} ─────────────────────────── {revision}", lines[1])
+                self.assertEqual(1, logs.count("┌─ Zigveil"))
+                self.assertEqual(["  ├─ Runtime", "  ├─ Routing", "  ├─ Resources"],
+                                 [line for line in lines if line.startswith("  ├─")])
+                self.assertEqual(f"  └─ Logging      {level} · SIGUSR1 for statistics", lines[-2])
+                self.assertNotIn("listening on", logs)
+                self.assertNotIn("example.com", logs)
+                self.assertNotIn("192.0.2.", logs)
+                self.assertNotIn("\x1b", logs)
+                self.assertRegex(logs, rf"Target       {re.escape(target)} · (debug|safe|fast|small)\n")
+                self.assertRegex(logs, r"Started      \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\n")
+                for field in (f"Listening    127.0.0.1:{proxy.port}", f"Workers      {proxy.config.get('workers', 1)}",
+                              "SNI          1 route", "Fallback     enabled · PROXY v2",
+                              "Connections  32", "Handshakes   16", "Buffers      5 MiB reserved",
+                              "Timeouts     hello 250ms · connect 5s · idle disabled"):
+                    self.assertIn("  │  " + field, lines)
+
+    def test_json_startup_preserves_filtered_events(self):
+        for level in ("error", "warn", "info", "debug", "none"):
+            with self.subTest(level=level), Daemon("192.0.2.1:443", log_level=level) as proxy:
+                proxy.snapshot()
+                # Parse every complete line, including anything before the first event.
+                events = [json.loads(line) for line in proxy.logs().splitlines(keepends=True) if line.endswith("\n")]
+                starts = [event for event in events if event["event"] == "started"]
+                workers = proxy.config.get("workers", 1)
+                expected = [("info", None)] if level in ("info", "debug") else []
+                if workers > 1 and level == "debug":
+                    expected.extend(("debug", i) for i in range(workers))
+                self.assertCountEqual(expected, [(event["level"], event.get("worker")) for event in starts])
+                for event in starts:
+                    self.assertIn(f"listening on 127.0.0.1:{proxy.port};", event["message"])
+
     def test_text_logs_show_rates_cumulative_traffic_and_explicit_totals(self):
         with Origin() as origin, Daemon(origin.address, log_format=None, stats_interval_ms=1000) as proxy:
             wire = hello() + bytes(range(256)) * 8
@@ -798,6 +855,11 @@ class Integration(unittest.TestCase):
         backend = f"127.0.0.1:{free_port()}"
         for level in ("info", "warn", "error", "none"):
             with self.subTest(level=level), Daemon(backend, log_level=level, log_format="text") as proxy:
+                if level != "none":
+                    proxy.wait_for(lambda: "SIGUSR1 for statistics" in proxy.logs())
+                startup = proxy.logs()
+                if level == "none":
+                    self.assertEqual("", startup)
                 for _ in range(5):
                     with proxy.connect() as client:
                         client.sendall(hello())
@@ -811,7 +873,7 @@ class Integration(unittest.TestCase):
                     self.assertEqual(1, stable.count("WARN  warnings |"))
                 else:
                     time.sleep(1.3)
-                    self.assertEqual("", proxy.logs())
+                    self.assertEqual(startup, proxy.logs())
                 if level == "warn":
                     self.assertNotIn("INFO", proxy.logs())
 
@@ -913,7 +975,7 @@ class Integration(unittest.TestCase):
                     result = subprocess.run([BINARY, str(path)], capture_output=True, timeout=5)
                     self.assertNotEqual(0, result.returncode)
                     self.assertEqual(1, result.stderr.count(b"invalid config"))
-                    self.assertNotIn(b"listening on", result.stderr)
+                    self.assertNotIn(b"listening", result.stderr.lower())
 
     def test_idle_deadline_slides_with_activity_and_can_be_disabled(self):
         with Origin() as origin:
@@ -1111,17 +1173,20 @@ class Integration(unittest.TestCase):
             result = subprocess.run([BINARY, "--check", str(path)], capture_output=True, timeout=5)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"fallback=true fallback_proxy_protocol=0", result.stderr)
+            self.assertIn(b"buffers=655360 bytes", result.stderr)
+            self.assertNotIn(b"Zigveil ", result.stderr)
             config["fallback_proxy_protocol"] = 2
             path.write_text(json.dumps(config), encoding="utf-8")
             result = subprocess.run([BINARY, "--check", str(path)], capture_output=True, timeout=5)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"fallback=true fallback_proxy_protocol=2", result.stderr)
+            self.assertIn(b"buffers=655464 bytes", result.stderr)  # Two 52-byte PROXY v2 reservations.
             config["unexpected_key"] = True
             path.write_text(json.dumps(config), encoding="utf-8")
             result = subprocess.run([BINARY, str(path)], capture_output=True, timeout=5)
             self.assertNotEqual(0, result.returncode)
             self.assertIn(b"invalid config", result.stderr)
-            self.assertNotIn(b"listening on", result.stderr)
+            self.assertNotIn(b"listening", result.stderr.lower())
 
     def test_invalid_proxy_protocol_settings_fail_before_bind(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1138,7 +1203,7 @@ class Integration(unittest.TestCase):
                         result = subprocess.run([BINARY, *flags, str(path)], capture_output=True, timeout=5)
                         self.assertNotEqual(0, result.returncode)
                         self.assertIn(b"invalid config", result.stderr)
-                        self.assertNotIn(b"listening on", result.stderr)
+                        self.assertNotIn(b"listening", result.stderr.lower())
 
     def test_self_routes_and_fallback_rejected_before_bind(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1161,7 +1226,7 @@ class Integration(unittest.TestCase):
                             result = subprocess.run([BINARY, *flags, str(path)], capture_output=True, timeout=5)
                             self.assertNotEqual(0, result.returncode)
                             self.assertIn(b"BackendEqualsListener", result.stderr)
-                            self.assertNotIn(b"listening on", result.stderr)
+                            self.assertNotIn(b"listening", result.stderr.lower())
 
 
 if __name__ == "__main__":

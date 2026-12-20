@@ -216,6 +216,8 @@ if __name__ == "__main__":
     base.Daemon = WorkerDaemon
     # Reuse real protocol/FIN/pressure checks without copying their harness.
     selected = (
+        "test_text_startup_banner_matches_binary_and_process_config",
+        "test_json_startup_preserves_filtered_events",
         "test_byte_preservation_fragmentation_and_large_pq_shaped_prefix",
         "test_unknown_missing_invalid_and_fallback",
         "test_fallback_proxy_v2_exact_socket_addresses_and_reused_slots",

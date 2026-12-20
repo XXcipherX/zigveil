@@ -92,10 +92,7 @@ pub const Runtime = struct {
             errdefer self.finish() catch {};
             const now = try net.nowMs();
             log.begin(now, &self.aggregate.counts);
-            log.message(.info, "started", "listening on {s}; workers={d} capacity={d} handshakes={d} buffers={f}", .{
-                config.raw.value.listen,                                        self.count, config.raw.value.max_connections, config.raw.value.max_handshakes,
-                logging.Bytes{ .value = Config.bufferBytes(config.raw.value) },
-            });
+            @import("startup.zig").announce(log, config);
             self.started = true;
             try self.coordinate();
         }

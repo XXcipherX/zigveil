@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from integration import Origin, all_bytes, exact, free_port, hello
+from integration import Origin, all_bytes, build_identity, exact, free_port, hello
 
 
 def command(*args, check=True):
@@ -42,7 +42,18 @@ def check_embedded_dns(image, common, config, directory, mount):
         command("docker", "network", "rm", network, check=False)
 
 
-def smoke(image):
+def connect_when_ready(port):
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=5)
+        except (ConnectionRefusedError, socket.timeout):
+            if time.monotonic() >= deadline:
+                raise AssertionError("container failed to listen")
+            time.sleep(.1)
+
+
+def smoke(image, expected_revision, expected_target, expected_mode):
     common = ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL",
               "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges:true",
               "--ulimit", "nofile=65536:65536"]
@@ -51,7 +62,11 @@ def smoke(image):
     assert metadata["Config"]["Cmd"] == ["/etc/zigveil/config.json"], metadata["Config"]
     print(f"Runtime image size: {metadata['Size']} bytes")
     version = command(*common, image, "--version").stderr
-    assert "zigveil 0.1.0 (Zig 0.17.1," in version, version
+    release, revision, target = build_identity(version)
+    if expected_revision:
+        assert revision == expected_revision[:8], version
+    if expected_target:
+        assert target == expected_target, version
     assert "Usage: zigveil CONFIG.json" in command(*common, image, "--help").stderr
     missing = command(*common, image, check=False)
     assert missing.returncode and "cannot read config /etc/zigveil/config.json: OpenFailed" in missing.stderr, missing
@@ -66,6 +81,7 @@ def smoke(image):
         mount = f"type=bind,source={path},target=/etc/zigveil/config.json,readonly"
         checked = command(*common, "--mount", mount, image, "--check", "/etc/zigveil/config.json")
         assert "config valid" in checked.stderr, checked
+        assert "┌─ Zigveil" not in checked.stderr, checked
         check_embedded_dns(image, common, config, directory, mount)
         config["unexpected_key"] = True
         path.write_text(json.dumps(config), encoding="utf-8")
@@ -83,15 +99,7 @@ def smoke(image):
                 "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges:true",
                 "--ulimit", "nofile=65536:65536", "--mount", mount, image)
         try:
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                logs = command("docker", "logs", name)
-                if "listening on" in logs.stdout + logs.stderr:
-                    break
-                time.sleep(.1)
-            else:
-                raise AssertionError(logs.stdout + logs.stderr)
-            with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            with connect_when_ready(port) as client:
                 client.settimeout(5)
                 payload = hello("ExAmPle.COM", padding=24000) + os.urandom(256 * 1024)
                 client.sendall(payload)
@@ -114,24 +122,16 @@ def smoke(image):
             assert command("docker", "inspect", "-f", "{{.State.ExitCode}}", name).stdout.strip() == "0"
             assert path.read_bytes() == before
             config["workers"] = 2
+            config["log_level"] = "warn"
             path.write_text(json.dumps(config), encoding="utf-8")
             before = path.read_bytes()
             command(*common, "--add-host", "backend.test:127.0.0.1", "--mount", mount, image,
                     "--check", "/etc/zigveil/config.json")
             command("docker", "start", name)
-            deadline = time.monotonic() + 15
-            while True:
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1) as client:
-                        client.settimeout(5)
-                        wire = hello()
-                        client.sendall(wire)
-                        assert exact(client, len(wire)) == wire
-                    break
-                except (ConnectionRefusedError, socket.timeout):
-                    if time.monotonic() >= deadline:
-                        raise AssertionError("restarted container failed to listen")
-                    time.sleep(.1)
+            with connect_when_ready(port) as client:
+                wire = hello()
+                client.sendall(wire)
+                assert exact(client, len(wire)) == wire
             # docker top uses host tools; the scratch image still has no shell
             # or process inspector. One process must own its serving threads.
             processes = command("docker", "top", name, "-eo", "pid,comm").stdout.splitlines()
@@ -141,6 +141,13 @@ def smoke(image):
             command("docker", "stop", "--timeout", "35", name)
             assert command("docker", "inspect", "-f", "{{.State.ExitCode}}", name).stdout.strip() == "0"
             assert path.read_bytes() == before
+            logs = command("docker", "logs", name)
+            history = logs.stdout + logs.stderr
+            assert history.count(f"┌─ Zigveil {release} ─────────────────────────── {revision}\n") == 2, history
+            modes = (expected_mode,) if expected_mode else ("fast", "safe")
+            assert any(history.count(f"Target       {target} · {mode}\n") == 2 for mode in modes), history
+            assert "Workers      1\n" in history and "Workers      2\n" in history, history
+            assert "└─ Logging      info · " in history and "└─ Logging      warn · " in history, history
         finally:
             logs = command("docker", "logs", name, check=False)
             print(logs.stdout + logs.stderr)
@@ -151,4 +158,8 @@ def smoke(image):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
-    smoke(parser.parse_args().image)
+    parser.add_argument("--revision", help="expected full source commit")
+    parser.add_argument("--target", help="expected binary CPU profile")
+    parser.add_argument("--mode", choices=("fast", "safe"), help="expected production optimization mode")
+    args = parser.parse_args()
+    smoke(args.image, args.revision, args.target, args.mode)

@@ -123,6 +123,8 @@ jobs:
         run: |
           zig build -Dcpu="$ZIGVEIL_CPU"
           readelf -h zig-out/bin/zigveil | grep -E 'Type:.*DYN'
+          profile="${{ matrix.cpu == 'x86_64_v3' && 'amd64-v3' || matrix.arch }}"
+          zig-out/bin/zigveil --version 2>&1 | grep -F "(${GITHUB_SHA:0:8}, $profile,"
       - name: Deterministic unit tests
         if: ${{ !cancelled() && steps.zig.outcome == 'success' }}
         run: zig build test -Dcpu="$ZIGVEIL_CPU"
@@ -280,13 +282,16 @@ jobs:
           build-args: |
             ZIG_VERSION=${{ env.ZIG_VERSION }}
             ZIGVEIL_CPU=${{ matrix.cpu }}
+            ZIGVEIL_REVISION=${{ github.sha }}
             PRODUCTION_MODE=${{ matrix.mode }}
           load: true
           tags: zigveil:ci
           cache-from: type=gha,scope=ci-docker-${{ env.ZIG_VERSION }}-${{ matrix.arch }}-${{ matrix.mode }}
           cache-to: type=gha,scope=ci-docker-${{ env.ZIG_VERSION }}-${{ matrix.arch }}-${{ matrix.mode }},mode=max
       - name: Container smoke tests
-        run: python3 test/docker_smoke.py --image zigveil:ci
+        run: |
+          python3 test/docker_smoke.py --image zigveil:ci --revision "$GITHUB_SHA" \
+            --target "${{ matrix.arch }}" --mode "${{ matrix.mode }}"
       - name: Compose installer and update E2E
         if: matrix.arch == 'amd64' && matrix.mode == 'fast'
         run: sudo python3 test/installer_e2e.py --image zigveil:ci

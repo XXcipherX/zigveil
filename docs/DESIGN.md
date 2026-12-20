@@ -91,6 +91,7 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | Module | Owns or computes |
 | --- | --- |
 | `main.zig` | CLI, bounded config input, startup arena and daemon lifetime |
+| `startup.zig` | Release and build identity, process banner and JSON startup events |
 | `config.zig` | Immutable validated routes and numeric endpoints |
 | `backend.zig` | IP/hostname endpoint syntax and startup-only name resolution |
 | `startup_dns.zig` | Hosts/localhost lookup and bounded DNS search/query construction |
@@ -499,6 +500,27 @@ logger mutations. Multi-worker mode has one local Logger per owner and a control
 Logger for aggregate statistics; only complete writes share a cold mutex. There
 is no logging thread, heap queue or per-packet formatting. Levels are filtered
 before formatting or wall-clock I/O.
+
+`startup.zig` emits one text banner after listener setup. In multi-worker mode
+the controller emits it after all threads exist and before releasing START.
+It uses the original process totals, a formatted numeric listener and bounded
+metadata. One sink call carries the leading blank line and the complete block.
+The banner has no severity and appears at every text level except `none`.
+Individual worker starts
+remain DEBUG events in JSON only. The banner never participates in periodic
+logging, signal handling or readiness checks.
+
+The banner and `--version` share the release string and build options.
+The banner also reads Zig's compile-time `builtin.mode`. Its buffer display
+rounds the total reservation, including all PROXY v2 headroom, to the nearest
+hundredth of a binary unit. The 1 GiB configuration cap keeps the scaled integer
+within u64. `--check` retains exact bytes.
+
+The build derives the profile from Zig's target and abbreviates the source revision to
+eight hex digits. Docker receives the full revision as a build argument.
+Automatic Git lookup disables reuse of Zig's configure result because Git may
+resolve HEAD through external worktrees or packed refs. Compiled artifacts
+remain cacheable. The daemon needs no Git executable, source tree or CPU probe.
 
 Default text output has UTC timestamps, aligned severity labels and human-readable
 byte volumes. Text INFO contains the current active gauge, cumulative original-stream

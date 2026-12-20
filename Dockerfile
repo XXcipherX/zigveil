@@ -28,6 +28,7 @@ RUN set -eu; \
 WORKDIR /build
 COPY build.zig ./
 COPY src ./src
+ARG ZIGVEIL_REVISION
 RUN set -eu; \
     case "$PRODUCTION_MODE" in fast|safe) ;; *) exit 1 ;; esac; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
@@ -35,7 +36,8 @@ RUN set -eu; \
       arm64) target=aarch64-linux ;; \
       *) exit 1 ;; \
     esac; \
-    /opt/zig/zig build -Dtarget="$target" -Dcpu="$ZIGVEIL_CPU" -Doptimize="$PRODUCTION_MODE"; \
+    /opt/zig/zig build -Dtarget="$target" -Dcpu="$ZIGVEIL_CPU" -Doptimize="$PRODUCTION_MODE" \
+      ${ZIGVEIL_REVISION:+"-Drevision=$ZIGVEIL_REVISION"}; \
     readelf -h zig-out/bin/zigveil > /tmp/elf-header; \
     readelf -lW zig-out/bin/zigveil > /tmp/elf-program; \
     readelf -dW zig-out/bin/zigveil > /tmp/elf-dynamic; \

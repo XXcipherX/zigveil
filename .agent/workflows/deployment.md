@@ -20,6 +20,11 @@ verify real traffic after configuration changes. Selected backend failures never
 `Dockerfile` builds native Linux amd64/arm64 images with verified Zig 0.17.1 archives.
 Generic images and ordinary builds use baseline CPU requirements. Full Linux CI
 also validates amd64 x86_64_v3; keep each production CPU profile in that matrix.
+Pass the full checkout SHA as `ZIGVEIL_REVISION` in both image workflows.
+For local Docker builds use `--build-arg ZIGVEIL_REVISION="$(git rev-parse HEAD)"`.
+Keep Git data out of the image context. Confirm `--version` and the text banner
+match the first eight SHA digits and the selected amd64, amd64-v3 or arm64
+profile. Continue using the full OCI revision for installer comparisons.
 The publish workflow builds by digest on native Ubuntu 26.04 runners, verifies
 runtime behavior and runnable platforms, then publishes the selected/latest/SHA
 tags. Optional amd64-v3 images require compatible CPU flags. Use current action

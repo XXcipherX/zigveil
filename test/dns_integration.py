@@ -233,7 +233,7 @@ class DnsIntegration(unittest.TestCase):
                             self.assertNotEqual(0, result.returncode)
                             self.assertIn(b"invalid config", result.stderr)
                             self.assertIn(b"InvalidDnsAttempts", result.stderr)
-                            self.assertNotIn(b"listening on", result.stderr)
+                            self.assertNotIn(b"listening", result.stderr.lower())
             self.assertFalse(dns.requests)
 
     def test_hosts_and_localhost_do_not_require_dns_attempts(self):
@@ -262,7 +262,7 @@ class DnsIntegration(unittest.TestCase):
                                             capture_output=True, timeout=5)
                     self.assertNotEqual(0, result.returncode)
                     self.assertIn(b"NameServerFailure", result.stderr)
-                    self.assertNotIn(b"listening on", result.stderr)
+                    self.assertNotIn(b"listening", result.stderr.lower())
                     self.assertTrue(dns.requests)
                     self.assertEqual(reply_mode in ("malformed", "duplicate_a"), dns.flooding.is_set())
                     if reply_mode == "servfail":
@@ -291,7 +291,7 @@ class DnsIntegration(unittest.TestCase):
                                 self.assertIn(b"BackendEqualsListener", result.stderr)
                             else:
                                 self.assertIn(b"NoAddressReturned", result.stderr)
-                            self.assertNotIn(b"listening on", result.stderr)
+                            self.assertNotIn(b"listening", result.stderr.lower())
 
 
 if __name__ == "__main__":

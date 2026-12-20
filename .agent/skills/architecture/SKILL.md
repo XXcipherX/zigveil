@@ -140,9 +140,20 @@ too and preserve the exact errno. `last_other_io_errno` is a gauge, not a third 
 Preserve FIN/reset semantics and classify only on failure. Stats retain a fixed
 buffer with a compile-time worst-case bound.
 
+`startup.zig` owns the release string and the startup presentation. Keep the
+text banner at one complete sink write per process after initialization,
+including its single leading blank line. Show the compiled CPU profile and
+`@tagName(builtin.mode)` together. Round only the displayed buffer total to
+at most two decimals after including PROXY v2 headroom. Keep exact bytes in
+`--check`. The controller uses the original Config before releasing START.
+Worker views have partitioned limits and must never print a banner. Use the typed numeric listener
+and bounded metadata only. Every text level except none shows the banner once.
+Preserve the existing INFO process and DEBUG worker started events in JSON.
+Keep CLI diagnostics, signal changes and readiness independent of this output.
+
 `log.zig` is owner-local; main retains the aggregate Logger in multi-worker mode.
 Levels/formats come from config; SIGUSR2 changes all owners through an acknowledged
-absolute-level command. The cold Writer mutex covers complete output lines only.
+absolute-level command. The cold Writer mutex covers complete output records only.
 Periodic text INFO shows
 cumulative up/down totals and rates from wrapping byte deltas over actual monotonic
 elapsed time. Round only the avg label to whole seconds (minimum 1s); retain actual

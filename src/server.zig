@@ -135,11 +135,9 @@ pub const Server = struct {
     }
 
     fn runLoop(self: *Server, comptime threaded: bool) !void {
-        self.log.message(if (threaded) .debug else .info, "started", "listening on {s}; capacity={d} handshakes={d} buffers={f}", .{
-            self.config.raw.value.listen, self.slots.len, self.stages.entries.len, logging.Bytes{ .value = Config.bufferBytes(self.config.raw.value) },
-        });
         var events: [256]linux.epoll_event = undefined;
         var now = try self.refreshTime();
+        @import("startup.zig").announce(self.log, self.config);
         self.log.begin(now, &self.counts);
         var stats = now + self.config.raw.value.stats_interval_ms;
         if (threaded) self.worker_heartbeat_ms = now;
