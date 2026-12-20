@@ -191,24 +191,28 @@ pub const Logger = struct {
     }
 
     pub fn flush(self: *Logger) void {
-        if (self.enabled(.warn)) if (group("warnings |", self.pending_warning, @typeInfo(Warnings).@"struct".field_names)) |value| {
-            var body = value;
-            if (self.last_warning) |last| {
+        // Recording a failure always sets its last context. Empty groups need
+        // neither a formatting pass nor a counter reset on the periodic tick.
+        if (self.last_warning) |last| {
+            if (self.enabled(.warn)) if (group("warnings |", self.pending_warning, @typeInfo(Warnings).@"struct".field_names)) |value| {
+                var body = value;
                 body.append(" | last: cause={s}", .{@tagName(last.kind)});
                 appendContext(&body, last.context);
-            }
-            self.emit(.warn, "failures", body.slice());
-        };
-        if (self.enabled(.@"error")) if (group("socket failures |", self.pending_error, @typeInfo(Errors).@"struct".field_names)) |value| {
-            var body = value;
-            body.append(" | last:", .{});
-            if (self.last_error) |context| appendContext(&body, context);
-            self.emit(.@"error", "io_failure", body.slice());
-        };
-        self.pending_warning = .{};
-        self.last_warning = null;
-        self.pending_error = .{};
-        self.last_error = null;
+                self.emit(.warn, "failures", body.slice());
+            };
+            self.pending_warning = .{};
+            self.last_warning = null;
+        }
+        if (self.last_error) |context| {
+            if (self.enabled(.@"error")) if (group("socket failures |", self.pending_error, @typeInfo(Errors).@"struct".field_names)) |value| {
+                var body = value;
+                body.append(" | last:", .{});
+                appendContext(&body, context);
+                self.emit(.@"error", "io_failure", body.slice());
+            };
+            self.pending_error = .{};
+            self.last_error = null;
+        }
     }
 
     pub fn periodic(self: *Logger, now: u64, counts: *const Counters) void {
@@ -525,6 +529,25 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     try std.testing.expectEqual(muted, capture.len);
     logger.snapshot(&counts);
     try std.testing.expect(capture.len > muted);
+}
+
+test "failure groups flush independently and discard disabled batches" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .sink = .{ .context = &capture, .write = Capture.write } };
+    logger.warning(.connect_failures, .{ .phase = .connect });
+    logger.ioFailure(.{ .phase = .relay }, .zero_write);
+    logger.level = .@"error";
+    logger.flush();
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "zero_writes=1") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "connect_failures") == null);
+    try std.testing.expect(logger.last_warning == null and logger.last_error == null);
+    const once = capture.len;
+    logger.level = .info;
+    logger.flush();
+    try std.testing.expectEqual(once, capture.len);
+    logger.warning(.connect_failures, .{ .phase = .connect });
+    logger.flush();
+    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "connect_failures=1") != null);
 }
 
 test "maximum-width text totals, byte units and wrapping deltas stay bounded" {

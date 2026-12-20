@@ -151,7 +151,8 @@ INFO remains visible across a same-millisecond level change. Reset the baseline
 across muted intervals.
 Only the two forwarded-byte counters need periodic deltas. Retain the complete
 previous snapshot for JSON change detection; JSON stats retain every original
-counter. Warning/error events enter fixed batches
+counter. Use each severity’s last context as its pending flag. An empty group
+requires no formatting or reset. Warning/error events enter fixed batches
 on cold failure paths; each owner emits at most one line per severity per second. Counts cover
 the batch and `last:` labels only its most recent event's context. Hello/idle expiry
 and reset/pipe outcomes stay in diagnostics/debug; connect/prefix expiry and actual
