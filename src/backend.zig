@@ -21,16 +21,16 @@ pub const Endpoint = union(enum) {
     host: struct { name: HostName, port: u16 },
 
     pub fn parse(text: []const u8) !Endpoint {
+        // parseLiteral accepts signs and digit separators via std.fmt.parseInt.
+        // Validate the same decimal suffix before selecting any address form.
+        const host, const port_text = std.mem.cutScalarLast(u8, text, ':') orelse return error.InvalidBackendAddress;
+        if (host.len == 0 or port_text.len == 0) return error.InvalidBackendAddress;
+        for (port_text) |c| if (!std.ascii.isDigit(c)) return error.InvalidBackendAddress;
         if (Address.parseLiteral(text)) |addr| {
             if (addr.getPort() == 0) return error.InvalidBackendAddress;
             return .{ .address = addr };
         } else |_| {}
 
-        const colon = std.mem.findScalar(u8, text, ':') orelse return error.InvalidBackendAddress;
-        const host = text[0..colon];
-        const port_text = text[colon + 1 ..];
-        if (host.len == 0 or port_text.len == 0) return error.InvalidBackendAddress;
-        for (port_text) |c| if (!std.ascii.isDigit(c)) return error.InvalidBackendAddress;
         const port = std.fmt.parseInt(u16, port_text, 10) catch return error.InvalidBackendAddress;
         if (port == 0) return error.InvalidBackendAddress;
         // Do not turn malformed numeric addresses into DNS search queries.
@@ -75,6 +75,24 @@ pub const Resolver = struct {
         return startup_dns.lookup(name, io, port);
     }
 };
+
+test "IPv4 IPv6 and hostname ports accept only decimal digits in range" {
+    for ([_][]const u8{ "127.0.0.1", "[::1]", "backend.test" }) |host| {
+        var storage: [128]u8 = undefined;
+        for ([_][]const u8{ "", "+80", "8_0", "-1", " 80", "80 ", "0", "000", "65536" }) |port| {
+            const text = try std.mem.print(&storage, "{s}:{s}", .{ host, port });
+            try std.testing.expectError(error.InvalidBackendAddress, Endpoint.parse(text));
+        }
+        for ([_][]const u8{ "00080", "65535" }, [_]u16{ 80, 65535 }) |port, expected| {
+            const text = try std.mem.print(&storage, "{s}:{s}", .{ host, port });
+            const actual = switch (try Endpoint.parse(text)) {
+                .address => |addr| addr.getPort(),
+                .host => |value| value.port,
+            };
+            try std.testing.expectEqual(expected, actual);
+        }
+    }
+}
 
 test "backend literals and hostnames require a port and reject URLs" {
     const ip4 = try Endpoint.parse("203.0.113.10:443");

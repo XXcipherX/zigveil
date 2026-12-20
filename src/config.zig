@@ -139,7 +139,10 @@ pub const Config = struct {
         if (raw.stats_interval_ms != 0 and raw.stats_interval_ms < 1000) return error.StatsIntervalMustBeZeroOrAtLeast1000Ms;
         if (raw.routes.len > 1024 or (raw.routes.len == 0 and raw.fallback == null)) return error.NeedOneTo1024RoutesOrFallback;
         if (bufferBytes(raw) > 1024 * 1024 * 1024) return error.BufferReservationExceeds1GiB;
-        const listen = address(raw.listen) catch return error.InvalidListenAddress;
+        const listen = switch (backend_mod.Endpoint.parse(raw.listen) catch return error.InvalidListenAddress) {
+            .address => |addr| addr,
+            .host => return error.InvalidListenAddress,
+        };
         const fallback_endpoint = if (raw.fallback) |text| try backend_mod.Endpoint.parse(text) else null;
         if (fallback_endpoint) |endpoint| if (endpoint == .address) try validateTarget(listen, endpoint.address);
         const routes = try allocator.alloc(Route, raw.routes.len);
@@ -187,16 +190,6 @@ pub const Config = struct {
         return hello_bytes + stageHeadroom(raw);
     }
 };
-
-fn address(text: []const u8) !Address {
-    const addr = try Address.parseLiteral(text);
-    const port = switch (addr) {
-        .ip4 => |a| a.port,
-        .ip6 => |a| a.port,
-    };
-    if (port == 0) return error.PortRequired;
-    return addr;
-}
 
 fn validateTarget(listen: Address, addr: Address) !void {
     switch (effectiveBackend(addr)) {
@@ -385,6 +378,17 @@ fn checkEndpointConfig(listen: []const u8, backend: []const u8, fallback: bool, 
     } else |err| {
         try std.testing.expectEqual(rejection orelse return err, err);
     }
+}
+
+test "listener routes and fallback share strict decimal port syntax" {
+    for ([_][]const u8{ "127.0.0.1:+443", "127.0.0.1:4_43", "[::1]:+443", "[::1]:4_43" }) |invalid| {
+        try checkEndpointConfig(invalid, "127.0.0.1:9443", false, error.InvalidListenAddress);
+        for ([_]bool{ false, true }) |fallback| {
+            try checkEndpointConfig("127.0.0.1:9443", invalid, fallback, error.InvalidBackendAddress);
+        }
+    }
+    try checkEndpointConfig("localhost:443", "127.0.0.1:9443", true, error.InvalidListenAddress);
+    try checkEndpointConfig("[::1]:00443", "127.0.0.1:09443", false, null);
 }
 
 test "routes and fallback reject exact and wildcard-loopback self targets" {

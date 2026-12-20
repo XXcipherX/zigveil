@@ -9,7 +9,9 @@ description: Zig 0.17.1 API and Linux syscall details relevant to this project's
 
 - `std.process.Init.Minimal`: argv/env without automatic std.Io.Threaded startup.
 - `init.args.toSlice(allocator)`: startup-owned argument slices.
-- `std.Io.net.IpAddress.parseLiteral`: IPv4 `IP:port`, IPv6 `[IP]:port`.
+- `std.Io.net.IpAddress.parseLiteral` accepts IPv4 `IP:port` and IPv6 `[IP]:port`.
+  Check the final port suffix for decimal digits first. Zig parseInt permits
+  plus signs and underscores. Keep the listener numeric-only.
 - `startup_dns.lookup`: project-owned bounded lookup using Zig networking/DNS types;
   accumulate the first address of each family directly on the caller.
 - `std.os.linux`: raw errno-encoded syscall results; always call `linux.errno(rc)`.

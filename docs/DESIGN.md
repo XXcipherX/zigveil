@@ -164,7 +164,9 @@ Different ports and remote addresses remain allowed. No interface, routing or NA
 discovery is performed, so this does not prove the absence of every routing loop.
 
 Backends and fallback accept numeric endpoints or an ASCII hostname plus an
-explicit nonzero decimal port. URLs are rejected; a final hostname dot is allowed.
+explicit nonzero decimal port. The listener and all destinations use the same
+digits-only port check before numeric parsing. URLs are rejected. A final
+hostname dot is allowed.
 The three config objects share a field parser over Zig's complete JSON scanner.
 Enforce unsigned integer notation, named enum strings and string tokens for
 text fields. Resolve escaped keys before duplicate and unknown-field checks.

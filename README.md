@@ -102,7 +102,9 @@ Ports are mandatory and nonzero. Backends also accept `backend.example.com:443`.
 The same formats work for `fallback`.
 The listener remains a numeric IP endpoint. Backend names use ASCII DNS labels
 or punycode; an optional final dot marks an absolute name. URLs, paths and omitted
-ports are rejected.
+ports are rejected. All ports, including the listener, must be ASCII decimal
+digits in the range 1–65535. Leading zeros are allowed. Signs and underscores
+are rejected.
 
 Hostnames are resolved once during startup, including `--check`, using `/etc/hosts`
 and `/etc/resolv.conf`. Routes and fallback share a result across case and port
