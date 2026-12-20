@@ -121,13 +121,25 @@ pub const Server = struct {
         return self.runLoop(true);
     }
 
+    fn refreshTime(self: *Server) !u64 {
+        self.now_ms = try net.nowMs();
+        return self.now_ms;
+    }
+
+    fn waitCount(result: usize) !usize {
+        return switch (linux.errno(result)) {
+            .SUCCESS => result,
+            .INTR => 0, // Run due timers before computing another relative wait.
+            else => error.EpollWaitFailed,
+        };
+    }
+
     fn runLoop(self: *Server, comptime threaded: bool) !void {
         self.log.message(if (threaded) .debug else .info, "started", "listening on {s}; capacity={d} handshakes={d} buffers={f}", .{
             self.config.raw.value.listen, self.slots.len, self.stages.entries.len, logging.Bytes{ .value = Config.bufferBytes(self.config.raw.value) },
         });
         var events: [256]linux.epoll_event = undefined;
-        var now = try net.nowMs();
-        self.now_ms = now;
+        var now = try self.refreshTime();
         self.log.begin(now, &self.counts);
         var stats = now + self.config.raw.value.stats_interval_ms;
         if (threaded) self.worker_heartbeat_ms = now;
@@ -146,33 +158,31 @@ pub const Server = struct {
                 }
             }
             if (self.stop_requested) break;
+            now = try self.refreshTime();
             var wake = now +| 250;
             if (self.timers.first()) |timer| wake = @min(wake, timer.when);
             if (!self.listener_registered) wake = @min(wake, self.accept_resume_ms);
             if (self.config.raw.value.stats_interval_ms != 0) wake = @min(wake, stats);
             const timeout: i32 = @intCast(wake -| now);
             self.io.metrics.add("epoll_wait", 1);
-            const rc = linux.epoll_wait(self.epoll, &events, events.len, timeout);
-            if (linux.errno(rc) == .INTR) continue;
-            if (linux.errno(rc) != .SUCCESS) return error.EpollWaitFailed;
+            const rc = try waitCount(linux.epoll_wait(self.epoll, &events, events.len, timeout));
             self.io.metrics.add("epoll_events", rc);
             self.io.metrics.maximum("epoll_max_batch", rc);
             if (rc == events.len) self.io.metrics.add("epoll_full_batches", 1);
-            now = try net.nowMs();
-            self.now_ms = now;
             if (threaded and self.worker_control.?.commands.load(.acquire) != 0) {
-                try self.workerCommands(now);
+                try self.workerCommands(try self.refreshTime());
                 if (self.stop_requested) break :serving;
             }
             for (events[0..rc]) |event| {
                 const token = event.data.u64;
                 if (token == 0) {
                     self.io.metrics.add("listener_events", 1);
-                    if (self.listener_registered) try self.admit(now);
+                    if (self.listener_registered) try self.admit();
                     continue;
                 }
                 if (token == 1) {
                     self.io.metrics.add("signal_events", 1);
+                    now = try self.refreshTime();
                     if (threaded) try self.workerCommands(now) else try self.signal(now);
                     if (self.stop_requested) break :serving;
                     continue;
@@ -187,18 +197,21 @@ pub const Server = struct {
                 if (event.events & linux.EPOLL.ERR != 0 and conn.state != .connecting) {
                     conn.checkSocketError(&self.io, backend, &self.counts);
                 }
+                // Earlier events in this batch may have consumed an entire timeout.
+                now = try self.refreshTime();
                 conn.drive(&self.io, self.config, now, backend, &self.counts);
                 try self.reconcile(index);
             }
             // Only due heap entries are visited. Activity can postpone an idle
             // deadline without touching the heap on every successful recv/send.
-            now = try net.nowMs();
-            self.now_ms = now;
+            now = try self.refreshTime();
             for (0..256) |_| {
                 const timer = self.timers.first() orelse break;
                 if (timer.when > now) break;
                 const conn = &self.slots[timer.slot].conn;
                 const old_state = conn.state;
+                if (old_state == .hello and conn.stage_len != 0 and self.config.fallback != null)
+                    now = try self.refreshTime();
                 conn.expire(&self.io, self.config, now, &self.counts);
                 if (conn.state == .closed) {
                     self.drop(timer.slot, null);
@@ -260,7 +273,7 @@ pub const Server = struct {
         }
     }
 
-    fn admit(self: *Server, now: u64) !void {
+    fn admit(self: *Server) !void {
         for (0..64) |_| {
             self.io.metrics.add("accept4", 1);
             const fd = net.accept(self.listener) catch |err| {
@@ -270,7 +283,7 @@ pub const Server = struct {
                 if (err == error.TransientConnectionError) continue;
                 if (err != error.ResourcePressure) return err;
                 self.log.warning(.accept_pressure, .{ .phase = .accept });
-                return self.pauseAdmission(now);
+                return self.pauseAdmission(try self.refreshTime());
             };
             self.counts.accepted +%= 1;
             if (self.pool.free == null or self.stages.free == null) {
@@ -280,6 +293,11 @@ pub const Server = struct {
                 net.close(fd);
                 continue;
             }
+            const now = self.refreshTime() catch |err| {
+                self.io.metrics.add("close", 1);
+                net.close(fd);
+                return err;
+            };
             switch (self.io.configureSocket(fd)) {
                 .ok => {},
                 .err => |err| {
@@ -463,6 +481,13 @@ fn controlStatus(epoll: i32, operation: u32, fd: i32, mask: u32, token: u64, dia
     return linux.errno(linux.epoll_ctl(epoll, operation, fd, if (operation == linux.EPOLL.CTL_DEL) null else &event));
 }
 
+test "epoll interruption enters timer processing with an empty event batch" {
+    const interrupted: usize = @bitCast(-@as(isize, @backingInt(linux.E.INTR)));
+    try std.testing.expectEqual(@as(usize, 0), try Server.waitCount(interrupted));
+    try std.testing.expectEqual(@as(usize, 7), try Server.waitCount(7));
+    try std.testing.expectError(error.EpollWaitFailed, Server.waitCount(@bitCast(-@as(isize, @backingInt(linux.E.BADF)))));
+}
+
 test "admission configures accepted TCP sockets and rejects setup failure before taking a slot" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
@@ -484,11 +509,16 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     defer net.close(first.fd);
     var ready = [_]linux.pollfd{.{ .fd = server.listener, .events = linux.POLL.IN }};
     try std.testing.expectEqual(@as(usize, 1), linux.poll(&ready, 1, 1000));
-    try server.admit(0);
+    const before = try net.nowMs();
+    server.now_ms = 0;
+    try server.admit();
     try std.testing.expectEqual(@as(u64, 1), server.counts.active);
     var accepted: ?i32 = null;
     for (server.pool.entries, 0..) |entry, index| if (entry.used) {
-        accepted = server.slots[index].conn.client;
+        const conn = &server.slots[index].conn;
+        try std.testing.expect(conn.accepted_ms >= before);
+        try std.testing.expectEqual(conn.accepted_ms + config.raw.value.hello_timeout_ms, server.timers.first().?.when);
+        accepted = conn.client;
         break;
     };
     const options = [_]struct { level: i32, name: u32, expected: i32 }{
@@ -513,7 +543,7 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     const second = clients.startConnect(endpoint).ok;
     defer net.close(second.fd);
     try std.testing.expectEqual(@as(usize, 1), linux.poll(&ready, 1, 1000));
-    try server.admit(1);
+    try server.admit();
     try std.testing.expectEqual(@as(u64, 2), server.counts.accepted);
     try std.testing.expectEqual(@as(u64, 1), server.counts.rejected);
     try std.testing.expectEqual(@as(u64, 1), server.counts.active);
@@ -561,7 +591,7 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
         peer.* = clients.startConnect(endpoint).ok.fd;
         var ready = [_]linux.pollfd{.{ .fd = server.listener, .events = linux.POLL.IN }};
         try std.testing.expectEqual(@as(usize, 1), linux.poll(&ready, 1, 1000));
-        try server.admit(0);
+        try server.admit();
     }
     const survivor = server.pool.token(indices[0], false);
     const index = indices[1];

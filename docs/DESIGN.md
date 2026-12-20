@@ -396,6 +396,9 @@ heap deadline comes due, the actual idle deadline is rechecked and postponed if
 needed. This keeps ordinary packet forwarding free of heap updates. Phase changes
 update immediately so a shorter connect/prefix deadline cannot hide behind an old
 hello deadline. Teardown cancels before slot reuse; disabled idle removes the timer.
+Read monotonic time for each admission and live event, and before a timer can
+start fallback. A dispatch reuses its sample across both pumps. An interrupted
+wait proceeds through timer processing and the next wait uses a fresh clock.
 At most 256 due entries are processed per event batch, balancing expiration work
 against socket/signal handling. These are algorithmic costs, not measured speedups.
 Timer nodes and indices add 20 bytes per capacity slot on the supported 64-bit targets.
@@ -512,7 +515,7 @@ Detailed lifecycle output is opt-in at debug and emits one final record at teard
 A slot retains acceptance time, the configured route pointer/fallback flag, final
 phase and exact fatal connect/I/O result by value. Immediate and asynchronous connect
 failures keep their errno, while remaining separate from relay `io_errors`.
-Lifetime uses the loop's existing monotonic batch timestamp, without another clock
+Lifetime uses the loop's existing monotonic dispatch timestamp, without another clock
 syscall per close. A partial hello deadline selecting fallback is retained as a flag.
 The ID is the generation-tagged client token, so reused slots remain distinguishable.
 Route pointers refer to immutable config that outlives Server; no staged name or

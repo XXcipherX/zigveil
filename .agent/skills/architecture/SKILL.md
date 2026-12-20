@@ -191,7 +191,9 @@ cancelled before release. Absolute hello/connect/prefix timestamps differ from
 sliding relay activity. Positive recv/send/splice byte counts update activity; EAGAIN,
 readiness and EOF do not. Idle deadlines are rechecked lazily when the stored
 deadline is due, avoiding per-packet heap changes. Prefix expiry remains enabled
-when idle expiry is disabled. Socket and expiration quotas bound each event batch.
+when idle expiry is disabled. Use fresh admission and dispatch timestamps.
+Treat EINTR as an empty event batch and recompute the wait from absolute times.
+Socket and expiration quotas bound each event batch.
 Accept's 64-attempt budget includes EINTR and per-connection network failures.
 Only resource pressure pauses listener interest; fatal accept failures stop serving.
 On ENOSPC/ENOMEM adding a data watch, drop that slot, preserve the epoll errno
