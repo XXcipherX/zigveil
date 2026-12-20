@@ -73,7 +73,9 @@ No atomic byte accounting or payload handoff is added. Multi-owner loops check
 commands per epoll batch and publish at most one heartbeat per second.
 
 Live totals cover nearby sampling times. Periodic INFO is emitted once by the
-controller; SIGUSR1 also identifies each worker. SIGUSR2 publishes one absolute
+controller. It schedules no periodic worker snapshots while INFO is muted.
+A level acknowledgement starts a new interval when visible. SIGUSR1 still
+requests a snapshot and identifies each worker. SIGUSR2 publishes one absolute
 level and waits for snapshot acknowledgements before announcing it. Worker-local
 failure batches retain their bounded rate. Complete log writes use a cold futex
 mutex; no I/O/counter/command locks are held while joining. The uncommon errno

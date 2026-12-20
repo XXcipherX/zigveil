@@ -37,6 +37,8 @@ Check every joined worker for a failure missed during stop. Preserve the first
 observed failure and return WorkerFailed even if TERM won the signal race.
 Preserve SNAPSHOT/LEVEL if they coalesce with START at the gate.
 
+Schedule periodic worker snapshots only when INFO is enabled. Keep explicit
+requests, level acknowledgements and heartbeats independent of that deadline.
 Separate requested and final snapshots. Release/acquire generation publication
 protects plain counters; never read Server.counts from the controller or overwrite
 a requested snapshot before it is consumed. Only final counters are exact after

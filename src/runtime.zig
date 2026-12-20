@@ -163,13 +163,18 @@ pub const Runtime = struct {
         self.released = true;
     }
 
+    fn statsDeadline(log: *const logging.Logger, interval: u32, now: u64) ?u64 {
+        if (interval == 0 or !log.enabled(.info)) return null;
+        return now +| interval;
+    }
+
     fn coordinate(self: *Runtime) !void {
         const Request = struct { explicit: bool, periodic: bool, level: ?logging.Level };
         var pending: ?Request = null;
         var explicit = false;
         var desired_level = self.log.level;
         const interval = self.config.raw.value.stats_interval_ms;
-        var next_stats = (try net.nowMs()) +| interval;
+        var next_stats = statsDeadline(self.log, interval, try net.nowMs());
         while (true) {
             const now = try net.nowMs();
             if (!self.released) for (self.workers[0..self.count]) |*worker| worker.mailbox.heartbeat.store(now, .monotonic);
@@ -194,6 +199,7 @@ pub const Runtime = struct {
                     self.aggregate.counts.last_other_io_errno = self.other_errno.load(.monotonic);
                     if (request.level) |value| {
                         self.log.setLevel(value, now, &self.aggregate.counts, true);
+                        next_stats = statsDeadline(self.log, interval, now);
                     } else if (request.periodic) self.log.periodic(now, &self.aggregate.counts);
                     if (request.explicit) {
                         self.log.snapshot(&self.aggregate.counts);
@@ -206,13 +212,13 @@ pub const Runtime = struct {
                     pending = null;
                 }
             }
-            const due = interval != 0 and now >= next_stats;
+            const due = if (next_stats) |deadline| now >= deadline else false;
             if (pending == null and (explicit or due or desired_level != self.log.level)) {
                 if (self.epoch == std.math.maxInt(u64)) return error.WorkerSnapshotGenerationExhausted;
                 self.epoch += 1;
                 pending = .{ .explicit = explicit, .periodic = due, .level = if (desired_level != self.log.level) desired_level else null };
                 explicit = false;
-                if (due) next_stats = now +| interval;
+                if (due) next_stats = statsDeadline(self.log, interval, now);
                 for (self.workers[0..self.count]) |*worker| {
                     worker.mailbox.requested.store(self.epoch, .monotonic);
                     var flags = control.snapshot;
@@ -227,7 +233,10 @@ pub const Runtime = struct {
                 .{ .fd = self.signals.?.fd, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = self.reply_fd, .events = linux.POLL.IN, .revents = 0 },
             };
-            const wake = if (interval == 0 or pending != null) now +| 1000 else @min(now +| 1000, next_stats);
+            var wake = now +| 1000;
+            if (pending == null) {
+                if (next_stats) |deadline| wake = @min(wake, deadline);
+            }
             try poll(&fds, @intCast(wake -| now));
             if (fds[1].revents & linux.POLL.IN != 0) try control.drain(self.reply_fd);
         }
@@ -314,6 +323,19 @@ fn testConfig(allocator: std.mem.Allocator, storage: *[512]u8) !Config {
         .{std.mem.bigToNative(u16, bound.port)},
     );
     return Config.parse(allocator, json);
+}
+
+test "controller schedules periodic snapshots only for visible INFO windows" {
+    var log: logging.Logger = .{};
+    for ([_]logging.Level{ .none, .@"error", .warn }) |level| {
+        log.level = level;
+        try std.testing.expect(Runtime.statsDeadline(&log, 1000, 5000) == null);
+    }
+    for ([_]logging.Level{ .info, .debug }) |level| {
+        log.level = level;
+        try std.testing.expect(Runtime.statsDeadline(&log, 0, 5000) == null);
+        try std.testing.expectEqual(@as(?u64, 6000), Runtime.statsDeadline(&log, 1000, 5000));
+    }
 }
 
 test "partial worker init and spawn failures join started threads and release listeners" {
