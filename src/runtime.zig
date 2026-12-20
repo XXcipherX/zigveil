@@ -81,15 +81,18 @@ pub const Runtime = struct {
 
     pub fn run(self: *Runtime, allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger) !void {
         try self.start(allocator, config, log, .{});
-        defer self.finish();
-        const now = try net.nowMs();
-        log.begin(now, &self.aggregate.counts);
-        log.message(.info, "started", "listening on {s}; workers={d} capacity={d} handshakes={d} buffers={f}", .{
-            config.raw.value.listen,                                        self.count, config.raw.value.max_connections, config.raw.value.max_handshakes,
-            logging.Bytes{ .value = Config.bufferBytes(config.raw.value) },
-        });
-        self.started = true;
-        try self.coordinate();
+        {
+            errdefer self.finish() catch {};
+            const now = try net.nowMs();
+            log.begin(now, &self.aggregate.counts);
+            log.message(.info, "started", "listening on {s}; workers={d} capacity={d} handshakes={d} buffers={f}", .{
+                config.raw.value.listen,                                        self.count, config.raw.value.max_connections, config.raw.value.max_handshakes,
+                logging.Bytes{ .value = Config.bufferBytes(config.raw.value) },
+            });
+            self.started = true;
+            try self.coordinate();
+        }
+        try self.finish();
     }
 
     // Fault policy is comptime and only instantiated by tests. Shipping has no
@@ -256,6 +259,10 @@ pub const Runtime = struct {
         self.aggregate = .{};
         for (self.workers[0..self.count]) |*worker| {
             worker.thread.join();
+            // STOP may have won the race with the final health check.
+            if (self.failure_info == null) {
+                if (worker.failure) |failure| self.failure_info = .{ .id = worker.id, .cause = failure };
+            }
             control.combine(&self.aggregate, worker.final_value);
             net.close(worker.mailbox.fd);
         }
@@ -263,7 +270,7 @@ pub const Runtime = struct {
         self.count = 0;
     }
 
-    fn finish(self: *Runtime) void {
+    fn finish(self: *Runtime) !void {
         self.stopAndJoin();
         if (self.failure_info) |failure| self.log.message(.@"error", "worker_failed", "worker={d} event loop failed: {s}", .{ failure.id, @errorName(failure.cause) });
         if (self.started) self.log.stopped(&self.aggregate.counts);
@@ -272,6 +279,7 @@ pub const Runtime = struct {
         self.signals.?.deinit();
         self.signals = null;
         self.log.sink = self.original_sink;
+        if (self.failure_info != null) return error.WorkerFailed;
     }
 };
 
@@ -308,7 +316,7 @@ test "partial worker init and spawn failures join started threads and release li
         var log: logging.Logger = .{ .level = .none };
         var runtime: Runtime = .{};
         // An unexpected success still owns live threads waiting at the gate.
-        defer if (runtime.signals != null) runtime.finish();
+        defer if (runtime.signals != null) runtime.finish() catch {};
         const expected = if (faults.init_at != null) error.InjectedWorkerInitFailure else error.InjectedWorkerSpawnFailure;
         try std.testing.expectError(expected, runtime.start(std.testing.allocator, &config, &log, faults));
         try std.testing.expectEqual(@as(usize, 0), runtime.count);
@@ -319,6 +327,26 @@ test "partial worker init and spawn failures join started threads and release li
     }
 }
 
+test "stop before the next controller health check still reports a failed worker" {
+    var storage: [512]u8 = undefined;
+    var config = try testConfig(std.testing.allocator, &storage);
+    defer config.deinit(std.testing.allocator);
+    var log: logging.Logger = .{ .level = .none };
+    var runtime: Runtime = .{};
+    try runtime.start(std.testing.allocator, &config, &log, .{ .worker_at = 0 });
+    defer if (runtime.signals != null) runtime.finish() catch {};
+    try runtime.release();
+    // Observe the wakeup without calling checkWorkers, as with a concurrent TERM.
+    var fds = [_]linux.pollfd{.{ .fd = runtime.reply_fd, .events = linux.POLL.IN, .revents = 0 }};
+    try poll(&fds, 5000);
+    try std.testing.expect(fds[0].revents & linux.POLL.IN != 0);
+    try std.testing.expect(runtime.failure_info == null);
+    try std.testing.expectError(error.WorkerFailed, runtime.finish());
+    try std.testing.expectEqual(@as(u8, 0), runtime.failure_info.?.id);
+    try std.testing.expectEqual(@as(anyerror, error.InjectedWorkerFailure), runtime.failure_info.?.cause);
+    try std.testing.expectEqual(@as(usize, 0), runtime.count);
+}
+
 test "worker error stops peers joins threads and releases the whole reuseport group" {
     var storage: [512]u8 = undefined;
     var config = try testConfig(std.testing.allocator, &storage);
@@ -326,10 +354,10 @@ test "worker error stops peers joins threads and releases the whole reuseport gr
     var log: logging.Logger = .{ .level = .none };
     var runtime: Runtime = .{};
     try runtime.start(std.testing.allocator, &config, &log, .{ .worker_at = 0 });
-    defer if (runtime.signals != null) runtime.finish();
+    defer if (runtime.signals != null) runtime.finish() catch {};
     try runtime.release();
     try std.testing.expectError(error.WorkerFailed, runtime.coordinate());
-    runtime.finish();
+    try std.testing.expectError(error.WorkerFailed, runtime.finish());
     const listener = try net.listen(config.listen, false);
     net.close(listener);
     try std.testing.expectEqual(@as(u64, 0), runtime.aggregate.counts.active);

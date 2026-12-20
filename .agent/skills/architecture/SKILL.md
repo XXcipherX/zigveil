@@ -32,6 +32,8 @@ views share immutable routes/JSON but contain partitioned C/H; never deinit them
 Each worker owns all Server cleanup, including its listener before error teardown.
 The controller owns its signalfd, completion fd and each control fd until joins.
 Initialize every worker before releasing START. STOP supersedes other commands.
+Check every joined worker for a failure missed during stop. Preserve the first
+observed failure and return WorkerFailed even if TERM won the signal race.
 Preserve SNAPSHOT/LEVEL if they coalesce with START at the gate.
 
 Separate requested and final snapshots. Release/acquire generation publication

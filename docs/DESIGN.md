@@ -59,7 +59,8 @@ process limits and require coordinated route tables.
 Partial init/spawn failure wakes STOP and joins the started prefix before restoring
 signals or freeing controller fds. Each worker closes its listener before error
 teardown, then publishes final counters with release ordering. A failed loop stops
-its peers. Thirty-second heartbeat/cleanup bounds terminate a wedged process
+its peers. Joining also checks for failures concurrent with a stop signal.
+A failed worker makes an otherwise orderly shutdown return an error. Thirty-second heartbeat/cleanup bounds terminate a wedged process
 instead of freeing memory still owned by a thread; ordinary shutdown has no drain
 delay. Panic remains a process failure.
 
