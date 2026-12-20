@@ -151,6 +151,101 @@ fn query(buffer: *[280]u8, name_with_root: []const u8, record: HostName.DnsRecor
     return buffer[0 .. position + 5];
 }
 
+// A complete response can have no addresses (including RFC 2308 type 3).
+// Keep it distinct from a datagram that leaves the question outstanding.
+const Answer = struct { address: ?Address = null };
+
+fn read16(bytes: []const u8, offset: usize) u16 {
+    return std.mem.readInt(u16, bytes[offset..][0..2], .big);
+}
+
+// Return the end on the wire. Follow only references to earlier, disjoint
+// suffixes, so even a chain of compression pointers has a finite bound.
+fn nameEnd(packet: []const u8, start: usize) ?usize {
+    var pos = start;
+    var limit = packet.len;
+    var suffix = start;
+    var end: ?usize = null;
+    var expanded: usize = 1; // root
+    while (pos < limit) {
+        const len = packet[pos];
+        if (len == 0) return end orelse pos + 1;
+        if (len & 0xc0 == 0xc0) {
+            if (limit - pos < 2) return null;
+            const target = read16(packet, pos) & 0x3fff;
+            if (target < 12 or target >= suffix) return null;
+            if (end == null) end = pos + 2;
+            limit = suffix;
+            pos = target;
+            suffix = target;
+            continue;
+        }
+        if (len > 63) return null;
+        pos += 1 + len;
+        expanded += 1 + len;
+        if (expanded > 255) return null;
+    }
+    return null;
+}
+
+fn parseReply(packet: []const u8, request: []const u8, port: u16) ?Answer {
+    // ID and nameserver were matched by the caller. Require a standard
+    // response without TC and the one question we actually sent.
+    if (packet.len < request.len or packet[2] & 0xfa != 0x80 or packet[3] & 0x40 != 0) return null;
+    const rcode = packet[3] & 15;
+    if (rcode != 0 and rcode != 3) return null;
+    const qtype = request.len - 4;
+    if (read16(packet, 4) != 1 or !std.ascii.eqlIgnoreCase(packet[12..qtype], request[12..qtype]) or
+        !std.mem.eql(u8, packet[qtype..request.len], request[qtype..])) return null;
+
+    const answers: usize = read16(packet, 6);
+    const authority_end = answers + read16(packet, 8);
+    const total = authority_end + read16(packet, 10);
+    var pos = request.len;
+    var selection: Selection = .{};
+    var ns = false;
+    var soa = false;
+    for (0..total) |i| {
+        pos = nameEnd(packet, pos) orelse return null;
+        if (packet.len - pos < 10) return null;
+        const kind = read16(packet, pos);
+        const class = read16(packet, pos + 2);
+        const len = read16(packet, pos + 8);
+        pos += 10;
+        if (len > packet.len - pos) return null;
+        const data = packet[pos..][0..len];
+        pos += len;
+        if (class != 1) continue;
+        switch (kind) {
+            1 => if (len != 4) return null,
+            28 => if (len != 16) return null,
+            2, 5 => if ((nameEnd(packet, pos - len) orelse return null) != pos) return null,
+            6 => {
+                const mname = nameEnd(packet, pos - len) orelse return null;
+                const rname = nameEnd(packet, mname) orelse return null;
+                if (rname + 20 != pos) return null;
+            },
+            else => {},
+        }
+        if (i >= answers and i < authority_end) {
+            ns = ns or kind == 2;
+            soa = soa or kind == 6;
+        }
+        if (i >= answers or rcode != 0 or kind != read16(request, qtype)) continue;
+        selection.add(switch (kind) {
+            1 => .{ .ip4 = .{ .bytes = data[0..4].*, .port = port } },
+            28 => .{ .ip6 = .{ .bytes = data[0..16].*, .port = port } },
+            else => unreachable,
+        });
+    }
+    if (pos != packet.len) return null;
+    const address = selection.result() catch {
+        if (rcode == 0 and ns and !soa) return null; // referral
+        return .{};
+    };
+    return .{ .address = address };
+}
+
 fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: *Selection, port: u16) !void {
     var ids: [4]u8 = undefined;
     io.random(&ids);
@@ -182,8 +277,7 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
     };
     defer socket.close(io);
     const nameservers = if (any_ip6) mapped else rc.nameservers();
-    var answers: [2][]const u8 = .{ "", "" };
-    var answer_storage: [2][1024]u8 = undefined;
+    var answers: [2]?Answer = @splat(null);
     var receive_storage: [2048]u8 = undefined;
     var remaining: usize = answers.len;
     const clock: Io.Clock = .boot;
@@ -202,7 +296,7 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
         var outgoing: [max_messages]net.OutgoingMessage = undefined;
         var count: usize = 0;
         for (queries, answers) |request, answer| {
-            if (answer.len != 0) continue;
+            if (answer != null) continue;
             for (nameservers) |*ns| {
                 if (!any_ip6 and ns.* == .ip6) continue;
                 outgoing[count] = .{ .address = ns, .data_ptr = request.ptr, .data_len = request.len };
@@ -233,21 +327,15 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
             const recv_err, const received = socket.receiveManyTimeout(io, &incoming, &receive_storage, .{}, timeout);
             for (incoming[0..received]) |*message| {
                 const reply = message.data;
-                if (reply.len < 12 or reply.len > answer_storage[0].len or reply[2] & 0x80 == 0) continue;
+                if (message.flags.trunc or reply.len < 12) continue;
                 for (nameservers) |*ns| {
                     if (message.from.eql(ns)) break;
                 } else continue;
                 const index = for (queries, 0..) |request, index| {
                     if (std.mem.eql(u8, reply[0..2], request[0..2])) break index;
                 } else continue;
-                const answer = &answers[index];
-                if (answer.len != 0) continue;
-                // SERVFAIL leaves this question open for other servers and the
-                // next scheduled attempt. Replies never trigger extra sends.
-                const rcode = reply[3] & 15;
-                if (rcode != 0 and rcode != 3) continue;
-                @memcpy(answer_storage[index][0..reply.len], reply);
-                answer.* = answer_storage[index][0..reply.len];
+                if (answers[index] != null) continue;
+                answers[index] = parseReply(reply, queries[index], port) orelse continue;
                 remaining -= 1;
                 if (remaining == 0) break :send;
             }
@@ -261,14 +349,7 @@ fn lookupDns(name: []const u8, io: Io, rc: *const HostName.ResolvConf, results: 
 
     var found = false;
     for (answers) |answer| {
-        var response = HostName.DnsResponse.init(answer) catch continue;
-        while (response.next() catch continue) |record| {
-            const data = record.packet[record.data_off..][0..record.data_len];
-            const address: net.IpAddress = switch (record.rr) {
-                .A => if (data.len == 4) .{ .ip4 = .{ .bytes = data[0..4].*, .port = port } } else return error.InvalidDnsARecord,
-                .AAAA => if (data.len == 16) .{ .ip6 = .{ .bytes = data[0..16].*, .port = port } } else return error.InvalidDnsAAAARecord,
-                else => continue,
-            };
+        if (answer.?.address) |address| {
             results.add(address);
             found = true;
         }
@@ -317,6 +398,34 @@ test "search candidates stay inside DNS and storage limits" {
     try std.testing.expectEqual(@as(usize, 271), encoded.len);
     try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x34, 1, 0, 0, 1 }, encoded[0..6]);
     try std.testing.expectEqualSlices(u8, &.{ 0, 1, 0, 1 }, encoded[encoded.len - 4 ..]);
+}
+
+test "DNS completion distinguishes NODATA from incomplete or mismatched responses" {
+    var storage: [280]u8 = undefined;
+    const request = try query(&storage, "backend.example.test", .A, .{ 1, 2 });
+    var wire: [512]u8 = undefined;
+    @memcpy(wire[0..request.len], request);
+    wire[2] |= 0x80;
+    const empty = wire[0..request.len];
+    try std.testing.expect(parseReply(empty, request, 443).?.address == null);
+    wire[2] |= 2;
+    try std.testing.expect(parseReply(empty, request, 443) == null);
+    wire[2] &= ~@as(u8, 2);
+    wire[13] ^= 1;
+    try std.testing.expect(parseReply(empty, request, 443) == null);
+    wire[13] ^= 1;
+    wire[7] = 1;
+    const rr = [_]u8{ 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 0, 2, 1 };
+    const full = wire[0 .. request.len + rr.len];
+    @memcpy(full[request.len..], &rr);
+    for (request.len..full.len) |len| try std.testing.expect(parseReply(full[0..len], request, 443) == null);
+    const address = parseReply(full, request, 443).?.address.?;
+    try std.testing.expect(std.meta.eql(try Address.parseLiteral("192.0.2.1:443"), address));
+    wire[11] = 1;
+    try std.testing.expect(parseReply(full, request, 443) == null);
+    wire[11] = 0;
+    wire[request.len + 1] = @intCast(request.len);
+    try std.testing.expect(parseReply(full, request, 443) == null);
 }
 
 test "DNS batches preserve unsent queries and enforce absolute retry deadlines" {
@@ -384,9 +493,12 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                     if (self.receives == 16) return error.Canceled;
                     self.receives += 1;
                     self.time_ns += if (self.reply == .partial_send) @as(i96, std.time.ns_per_ms) else 600 * std.time.ns_per_ms;
-                    const data = receive.data_buffer[0..12];
-                    @memset(data, 0);
-                    data[2] = 0x80;
+                    var packet: [280]u8 = undefined;
+                    const kind: HostName.DnsRecord = if (self.reply == .partial_send and self.receives == 2) .AAAA else .A;
+                    const request = query(&packet, "backend.example.test", kind, .{ 0, 0 }) catch unreachable;
+                    const data = receive.data_buffer[0..request.len];
+                    @memcpy(data, request);
+                    data[2] |= 0x80;
                     // Io.failing supplies zero random bytes, so the A ID is zero.
                     if (self.reply == .wrong_id) @memset(data[0..2], 0xff);
                     if (self.reply == .servfail) data[3] = 2;
@@ -396,6 +508,7 @@ test "DNS batches preserve unsent queries and enforce absolute retry deadlines" 
                     }
                     receive.message_buffer[0].from = .{ .ip4 = .loopback(53) };
                     receive.message_buffer[0].data = data;
+                    receive.message_buffer[0].flags = @bitCast(@as(u8, 0));
                     break :received .{ .net_receive = .{ null, 1 } };
                 },
                 else => unreachable,

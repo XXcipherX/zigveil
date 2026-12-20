@@ -137,7 +137,8 @@ and fallback.
 Full Linux CI uses explicit baseline CPUs on amd64/arm64 and also runs the suite
 on amd64 x86_64_v3, matching the production image profiles.
 DNS regressions also cover oversized/invalid search candidates, valid search,
-absolute names and hosts precedence without a public resolver. Zero DNS attempts
+absolute names, hosts precedence and retries of only the incomplete family
+after TC or a missing additional record, without a public resolver. Zero DNS attempts
 must fail startup/check before queries; hosts and localhost still bypass DNS.
 Startup/check deadlines are also tested with silence, continuous malformed packets
 and duplicate A replies while AAAA is missing. A deterministic unit fixture drives

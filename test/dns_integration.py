@@ -64,6 +64,11 @@ class NameServer:
                 flags = 0x8183 if addresses is None else 0x8180
                 header = packet[:2] + struct.pack("!HHHHH", flags, 1, len(answers), 0, 0)
                 response = header + packet[12:index + 4] + b"".join(answers)
+                if kind == 1 and self.requests.count((name, kind)) == 1:
+                    if self.reply_mode == "tc":
+                        response = response[:2] + bytes([response[2] | 2]) + response[3:]
+                    elif self.reply_mode == "bad_tail":
+                        response = response[:10] + struct.pack("!H", 1) + response[12:]
                 if self.reply_mode == "servfail":
                     response = packet[:2] + struct.pack("!HHHHH", 0x8182, 1, 0, 0, 0) + packet[12:index + 4]
                 if self.reply_mode == "malformed":
@@ -129,6 +134,16 @@ class DnsIntegration(unittest.TestCase):
                 self.transfer(proxy)
                 self.transfer(proxy)
                 self.assertEqual(before, dns.requests)
+
+    def test_retry_only_incomplete_question_after_truncated_or_malformed_answer(self):
+        for mode in ("tc", "bad_tail"):
+            with (self.subTest(mode=mode), NameServer(mode) as dns,
+                  namespace(dns, options="timeout:2 attempts:2") as prefix, Origin() as origin):
+                name = "backend.example.test"
+                dns.records[name] = ["127.0.0.1"]
+                with Daemon(f"{name}:{origin.port}", launch_prefix=prefix) as proxy:
+                    self.transfer(proxy)
+                self.assertCountEqual([(name, 1), (name, 28), (name, 1)], dns.requests)
 
     def test_dns_ipv6_only_fallback(self):
         with NameServer() as dns, namespace(dns) as prefix, Origin(ipv6=True) as origin:

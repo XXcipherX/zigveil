@@ -181,7 +181,9 @@ Send the outstanding A and AAAA queries to all compatible nameservers. Advance
 by the completed datagram count on short sends. On an individual send error
 skip that datagram and continue the batch within the same retry deadline.
 Only the outer attempt loop sends requests, at most once per question and
-configured server per round. SERVFAIL leaves the question open to other
+configured server per round. Check the echoed question and walk all declared
+records before committing an address. Accept question-only NODATA (RFC 2308
+section 2.2). Truncation, invalid framing and SERVFAIL leave the question open to other
 answers in that round. Retry only outstanding questions in the next round.
 Clamp each retry deadline to that overall deadline and check the clock before
 every receive batch: ready datagrams can complete an I/O operation even after its

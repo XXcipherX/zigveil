@@ -47,6 +47,10 @@ retry-time division. Preserve hosts/localhost precedence over resolver settings.
 `sendManyTimeout` returns both an optional error and a completed message count.
 Advance past completed datagrams even on error. Keep later nameservers reachable
 after a failed send and use the same deadline for the remaining batch.
+Zig 0.17.1 DnsResponse.init rejects question-only NOERROR replies and next
+decrements answers_remaining even on failure. Validate the echoed question,
+section lengths and record boundaries before completing either family. Preserve
+empty NODATA and reject both DNS TC and socket truncation.
 Keep SERVFAIL retries in the scheduled send loop. Respect both the configured
 attempt count and the absolute lookup deadline, even with ready replies.
 `receiveManyTimeout` may complete a ready operation after its deadline. Check the
