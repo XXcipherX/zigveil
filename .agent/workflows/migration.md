@@ -6,6 +6,8 @@ description: Controlled binary/config or host migration for static TLS passthrou
 
 For Zigveil 2.0.0, update any text log filters that expect a single INFO start
 line or silent startup at warn/error. The banner is emitted once per process.
+Allow for `Admission` between `Resources` and `Logging`, including an optional
+`Rate` line when per-IP rate limiting is active.
 Existing JSON event consumers and configurations need no change.
 
 Omitted `per_ip` keeps all source limits off. Older binaries reject this new

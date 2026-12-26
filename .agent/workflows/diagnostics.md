@@ -25,6 +25,13 @@ totals. JSON keeps level-filtered started events. With
 none or rotated logs use `docker exec zigveil /usr/local/bin/zigveil --version`
 to inspect the installed binary in the running container.
 
+Read `Admission` alongside `Resources`. `Per-IP` limits apply across all
+workers. With `rate only` there are no per-IP concurrency limits. `Rate`
+appears only for a positive rate and includes the effective burst. The two
+`Adaptive` percentages indicate pressure entry and recovery before rounding
+to each worker's pool sizes. Look for `admission_paced` in grouped warnings
+to confirm that pacing actually refused a connection.
+
 Use an explicit PID for each process. Default info/text logs show lifecycle events,
 active connections, cumulative up/down traffic and rates over the actual displayed
 interval. Unchanged active/traffic gauges are quiet, including live idle connections.

@@ -86,9 +86,12 @@ Cover hello/idle versus connect/prefix severity and one DEBUG close with lifetim
 config-owned route and exact errno through actual sockets and artificial I/O.
 Keep daemon readiness independent of log verbosity. Cover one text banner at
 error/warn/info/debug, silence at none, no replay on level change and unchanged
-JSON startup filtering in both worker modes. Check the single leading blank
-line, rounded buffer reservation and exact `--check` bytes. Match the binary's
-revision, CPU profile and optimization mode to the checkout and image matrix.
+JSON startup filtering in both worker modes. Cover disabled, rate-only and
+combined per-IP settings, implicit and explicit burst, and adaptive admission
+with and without IP limits. Check the new settings in Docker logs after
+restarting with multiple workers. Check the single leading blank line, rounded
+buffer reservation and exact `--check` bytes. Match the binary's revision,
+CPU profile and optimization mode to the checkout and image matrix.
 Shutdown changes cover SIGTERM/SIGINT with live connections and an empty listener,
 repeated signals, all four connection phases, timer/pool/fd cleanup, retained
 forwarded-byte counters/final logs and reuse of the listener port. Check shared

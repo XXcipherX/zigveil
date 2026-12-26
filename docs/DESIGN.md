@@ -605,9 +605,15 @@ the controller emits it after all threads exist and before releasing START.
 It uses the original process totals, a formatted numeric listener and bounded
 metadata. One sink call carries the leading blank line and the complete block.
 The banner has no severity and appears at every text level except `none`.
-Individual worker starts
-remain DEBUG events in JSON only. The banner never participates in periodic
-logging, signal handling or readiness checks.
+Individual worker starts remain DEBUG events in JSON only. The banner never
+participates in periodic logging, signal handling or readiness checks.
+
+`Admission` uses the validated process configuration. `Per-IP` lists only
+active concurrency limits, with `rate only` and `disabled` for the two cases
+without concurrency limits. A positive rate adds a `Rate` line using the same
+`PerIp.capacity()` as the token bucket. `Adaptive` reports the nominal high
+and low marks from [adaptive admission](#adaptive-admission) before rounding.
+Rendering requires no access to the shared IP table or worker state.
 
 The banner and `--version` share the release string and build options.
 The banner also reads Zig's compile-time `builtin.mode`. Its buffer display

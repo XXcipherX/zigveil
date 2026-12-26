@@ -123,6 +123,8 @@ def smoke(image, expected_revision, expected_target, expected_mode):
             assert path.read_bytes() == before
             config["workers"] = 2
             config["log_level"] = "warn"
+            config["per_ip"] = {"max_handshakes": 2, "max_connections": 4, "rate_per_second": 20}
+            config["adaptive_admission"] = True
             path.write_text(json.dumps(config), encoding="utf-8")
             before = path.read_bytes()
             command(*common, "--add-host", "backend.test:127.0.0.1", "--mount", mount, image,
@@ -147,6 +149,10 @@ def smoke(image, expected_revision, expected_target, expected_mode):
             modes = (expected_mode,) if expected_mode else ("fast", "safe")
             assert any(history.count(f"Target       {target} · {mode}\n") == 2 for mode in modes), history
             assert "Workers      1\n" in history and "Workers      2\n" in history, history
+            assert history.count("├─ Admission\n") == 2, history
+            assert "Per-IP       disabled\n" in history and "Adaptive     disabled\n" in history, history
+            assert "Per-IP       2 handshakes · 4 connections\n" in history, history
+            assert "Rate         20/s · burst 20\n" in history and "Adaptive     enabled · 87.5% / 75%\n" in history, history
             assert "└─ Logging      info · " in history and "└─ Logging      warn · " in history, history
         finally:
             logs = command("docker", "logs", name, check=False)

@@ -166,8 +166,12 @@ including its single leading blank line. Show the compiled CPU profile and
 `@tagName(builtin.mode)` together. Round only the displayed buffer total to
 at most two decimals after including PROXY v2 headroom. Keep exact bytes in
 `--check`. The controller uses the original Config before releasing START.
-Worker views have partitioned limits and must never print a banner. Use the typed numeric listener
-and bounded metadata only. Every text level except none shows the banner once.
+Worker views have partitioned limits and must never print a banner. Use the
+typed numeric listener and bounded metadata only. Every text level except
+none shows the banner once. Render `Admission` from process settings only.
+Use `PerIp.capacity()` for the effective burst. Keep the nominal `Adaptive`
+percentages aligned with `Marks.init` in `admission.zig` before local rounding.
+Never read the shared table or live worker state to format the banner.
 Preserve the existing INFO process and DEBUG worker started events in JSON.
 Keep CLI diagnostics, signal changes and readiness independent of this output.
 

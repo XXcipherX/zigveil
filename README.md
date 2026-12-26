@@ -616,6 +616,10 @@ On successful startup, `text` prints one banner per process at `error`, `warn`,
   │  Buffers      132 MiB reserved
   │  Timeouts     hello 5s · connect 5s · idle 5m
   │
+  ├─ Admission
+  │  Per-IP       disabled
+  │  Adaptive     disabled
+  │
   └─ Logging      warn · SIGUSR1 for statistics
 ```
 
@@ -629,6 +633,23 @@ requires an actual connection. To request current totals at any level, run
 does not repeat the banner. `none`, JSON logs, CLI commands and failed startup
 produce no banner. JSON keeps the process `started` event at INFO and individual
 worker starts at DEBUG.
+
+This example shows `Admission` with the [per-IP limits above](#per-ip-resource-protection)
+and `"adaptive_admission": true`.
+
+```text
+  ├─ Admission
+  │  Per-IP       8 handshakes · 64 connections
+  │  Rate         20/s · burst 40
+  │  Adaptive     enabled · 87.5% / 75%
+```
+
+`Per-IP` lists the enabled concurrency limits shared across all workers.
+If only the rate limit is set, it reads `rate only`. The `Rate` line appears
+only when enabled and shows the effective burst, which defaults to one second
+of admissions. `Adaptive` shows the nominal thresholds for entering and leaving
+pressure mode. Each worker [rounds them to its own pool sizes](#adaptive-admission-control).
+The banner does not report current load.
 
 | Level | Regular log output |
 | --- | --- |

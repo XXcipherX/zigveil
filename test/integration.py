@@ -763,11 +763,22 @@ class Integration(unittest.TestCase):
     def test_text_startup_banner_matches_binary_and_process_config(self):
         version = subprocess.run([BINARY, "--version"], capture_output=True, text=True, check=True, timeout=5)
         release, revision, target = build_identity(version.stderr)
-        for level in ("error", "warn", "info", "debug", "none"):
+        limits = {"max_handshakes": 12, "max_connections": 24, "rate_per_second": 20, "burst": 40}
+        protected = {"per_ip": limits, "adaptive_admission": True}
+        cases = (
+            ("error", {}, ["Per-IP       disabled", "Adaptive     disabled"]),
+            ("warn", protected, ["Per-IP       12 handshakes · 24 connections", "Rate         20/s · burst 40",
+                                 "Adaptive     enabled · 87.5% / 75%"]),
+            ("info", {"per_ip": {"rate_per_second": 20}},
+             ["Per-IP       rate only", "Rate         20/s · burst 20", "Adaptive     disabled"]),
+            ("debug", {"adaptive_admission": True}, ["Per-IP       disabled", "Adaptive     enabled · 87.5% / 75%"]),
+            ("none", protected, []),
+        )
+        for level, options, admission in cases:
             with self.subTest(level=level), Daemon(
                     "192.0.2.1:443", fallback="192.0.2.2:443", fallback_proxy_protocol=2,
                     log_format=None, log_level=level, relay_buffer_bytes=65536,
-                    hello_timeout_ms=250, connect_timeout_ms=5000, idle_timeout_ms=0) as proxy:
+                    hello_timeout_ms=250, connect_timeout_ms=5000, idle_timeout_ms=0, **options) as proxy:
                 # The acknowledgement follows startup on every owner, even at none.
                 proxy.process.send_signal(signal.SIGUSR2)
                 proxy.wait_for(lambda: "log level changed to " in proxy.logs())
@@ -780,8 +791,10 @@ class Integration(unittest.TestCase):
                 self.assertEqual("", lines[0])
                 self.assertEqual(f"  ┌─ Zigveil {release} ─────────────────────────── {revision}", lines[1])
                 self.assertEqual(1, logs.count("┌─ Zigveil"))
-                self.assertEqual(["  ├─ Runtime", "  ├─ Routing", "  ├─ Resources"],
+                self.assertEqual(["  ├─ Runtime", "  ├─ Routing", "  ├─ Resources", "  ├─ Admission"],
                                  [line for line in lines if line.startswith("  ├─")])
+                self.assertEqual(["  │  " + field for field in admission] + ["  │"],
+                                 lines[lines.index("  ├─ Admission") + 1:-2])
                 self.assertEqual(f"  └─ Logging      {level} · SIGUSR1 for statistics", lines[-2])
                 self.assertNotIn("listening on", logs)
                 self.assertNotIn("example.com", logs)
@@ -797,7 +810,8 @@ class Integration(unittest.TestCase):
 
     def test_json_startup_preserves_filtered_events(self):
         for level in ("error", "warn", "info", "debug", "none"):
-            with self.subTest(level=level), Daemon("192.0.2.1:443", log_level=level) as proxy:
+            with self.subTest(level=level), Daemon("192.0.2.1:443", log_level=level, adaptive_admission=True,
+                                                   per_ip={"max_connections": 24, "rate_per_second": 20}) as proxy:
                 proxy.snapshot()
                 # Parse every complete line, including anything before the first event.
                 events = [json.loads(line) for line in proxy.logs().splitlines(keepends=True) if line.endswith("\n")]
@@ -808,7 +822,12 @@ class Integration(unittest.TestCase):
                     expected.extend(("debug", i) for i in range(workers))
                 self.assertCountEqual(expected, [(event["level"], event.get("worker")) for event in starts])
                 for event in starts:
-                    self.assertIn(f"listening on 127.0.0.1:{proxy.port};", event["message"])
+                    fields = {"time", "level", "event", "message"}
+                    if "worker" in event:
+                        fields.add("worker")
+                    self.assertEqual(fields, set(event))
+                    self.assertRegex(event["message"], rf"^listening on 127\.0\.0\.1:{proxy.port}; "
+                                     r"(?:workers=\d+ )?capacity=\d+ handshakes=\d+ buffers=[\d.]+[KM]iB$")
 
     def test_text_logs_show_rates_cumulative_traffic_and_explicit_totals(self):
         with Origin() as origin, Daemon(origin.address, log_format=None, stats_interval_ms=1000) as proxy:

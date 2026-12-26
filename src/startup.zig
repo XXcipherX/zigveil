@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("build_options");
 const Config = @import("config.zig").Config;
+const PerIp = @import("config.zig").PerIp;
 const logging = @import("log.zig");
 
 const version = "2.0.0";
@@ -29,6 +30,10 @@ const banner =
     \\  │  Handshakes   {[handshakes]d}
     \\  │  Buffers      {[buffers]f} reserved
     \\  │  Timeouts     hello {[hello]f} · connect {[connect]f} · idle {[idle]f}
+    \\  │
+    \\  ├─ Admission
+    \\  │  Per-IP       {[per_ip]f}
+    \\  │  Adaptive     {[adaptive]s}
     \\  │
     \\  └─ Logging      {[level]s} · SIGUSR1 for statistics
     \\
@@ -61,8 +66,9 @@ pub fn announce(log: *const logging.Logger, config: *const Config) void {
 
     const started = logging.utcNow(); // YYYY-MM-DDTHH:MM:SSZ
     // No raw configuration strings. Allow 64 bytes for the numeric endpoint,
-    // 64 for identity/time and 256 for flags, counts, units and durations.
-    var storage: [banner.len + options.target_label.len + 384]u8 = undefined;
+    // 64 for identity/time, 256 for flags, counts, units and durations,
+    // and 128 for admission settings including the optional rate line.
+    var storage: [banner.len + options.target_label.len + 512]u8 = undefined;
     const bytes = std.mem.print(&storage, banner, .{
         .release = version,
         .revision = options.revision,
@@ -82,10 +88,33 @@ pub fn announce(log: *const logging.Logger, config: *const Config) void {
         .hello = Timeout{ .ms = raw.hello_timeout_ms },
         .connect = Timeout{ .ms = raw.connect_timeout_ms },
         .idle = Timeout{ .ms = raw.idle_timeout_ms },
+        .per_ip = PerIpSummary{ .limits = raw.per_ip },
+        // Nominal marks from admission.zig, before rounding to local pool sizes.
+        .adaptive = if (raw.adaptive_admission) "enabled · 87.5% / 75%" else "disabled",
         .level = @tagName(log.level),
     }) catch unreachable;
     log.sink.write(log.sink.context, bytes);
 }
+
+const PerIpSummary = struct {
+    limits: PerIp,
+
+    pub fn format(self: PerIpSummary, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const ip = self.limits;
+        if (!ip.enabled()) return w.writeAll("disabled");
+        if (ip.max_handshakes != 0) {
+            try w.print("{d} handshake{s}", .{ ip.max_handshakes, if (ip.max_handshakes == 1) "" else "s" });
+        }
+        if (ip.max_connections != 0) {
+            if (ip.max_handshakes != 0) try w.writeAll(" · ");
+            try w.print("{d} connection{s}", .{ ip.max_connections, if (ip.max_connections == 1) "" else "s" });
+        }
+        if (ip.rate_per_second != 0) {
+            if (ip.max_handshakes == 0 and ip.max_connections == 0) try w.writeAll("rate only");
+            try w.print("\n  │  Rate         {d}/s · burst {d}", .{ ip.rate_per_second, ip.capacity() });
+        }
+    }
+};
 
 const Timeout = struct {
     ms: u32,
@@ -122,6 +151,16 @@ const Reservation = struct {
         try w.print(" {s}", .{units[unit]});
     }
 };
+
+test "banner shows only enabled per-IP limits and the effective burst" {
+    try std.testing.expectFmt("disabled", "{f}", .{PerIpSummary{ .limits = .{} }});
+    try std.testing.expectFmt("1 handshake", "{f}", .{PerIpSummary{ .limits = .{ .max_handshakes = 1 } }});
+    try std.testing.expectFmt("1 connection", "{f}", .{PerIpSummary{ .limits = .{ .max_connections = 1 } }});
+    const rate: PerIpSummary = .{ .limits = .{ .rate_per_second = 20 } };
+    try std.testing.expectFmt("rate only\n  │  Rate         20/s · burst 20", "{f}", .{rate});
+    const all: PerIpSummary = .{ .limits = .{ .max_handshakes = 8, .max_connections = 64, .rate_per_second = 20, .burst = 40 } };
+    try std.testing.expectFmt("8 handshakes · 64 connections\n  │  Rate         20/s · burst 40", "{f}", .{all});
+}
 
 test "banner rounds the whole reservation to at most two decimals" {
     const mib = 1024 * 1024;

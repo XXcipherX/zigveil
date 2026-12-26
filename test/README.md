@@ -53,6 +53,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Failures | Connect/read/write failures, fatal shutdown and ENOTCONN with pending reset on both peers |
 | Error dimensions | Exact errno through production read/write/shutdown/SO_ERROR paths; both socket roles, unknown errno, zero writes, aggregate consistency and no double count |
 | Stats bounds | Maximum-width u64 values produce complete JSON within the fixed 4096-byte buffer |
+| Startup banner | Disabled and independent per-IP limits, singular counts, effective burst and nominal adaptive thresholds |
 | Logging | Severity filtering, fixed one-second failure batches, cumulative traffic and actual elapsed rates, idle suppression, control/JSON escaping and maximum-width context/units |
 | Shared kernel queues | Exact prefix ordering, empty borrow/return, slow writes and ring spills, uneven reads at fairness boundaries, source EAGAIN and page pressure, both FIN orders, RST/EPIPE/ENOTCONN, allocation failure, reuse and small/large phase transitions |
 | Time | Hello/connect/prefix/idle expiry and disabled established idle |
@@ -79,6 +80,11 @@ IPv4/IPv6 listeners, raw known routes, classification limits, partial EOF/deadli
 empty input, fd/staging recovery with one slot, no unrelated connect failover and
 config preflight/version validation. Certificates are generated temporarily
 by OpenSSL. It does not require third-party Python packages.
+
+Single- and multi-worker startup tests check one `Admission` section per text
+banner, process-wide limits, silence at `none` and unchanged JSON `started`
+events with protection enabled. Docker smoke checks the default banner and
+restarts the same container with both controls enabled.
 
 Live logging tests check compact cumulative text, rates, explicit grouped totals,
 quiet established idle connections, warning bursts with backend/errno context and
