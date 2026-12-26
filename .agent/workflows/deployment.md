@@ -90,6 +90,9 @@ For any deployment, `per_ip` is optional and process-wide. Budget its separate
 `--check` table size in addition to buffers. Check the actual TCP source
 distribution, including NAT and upstream proxies, before setting concurrency
 or burst limits. Independent reuseport processes each enforce their own quotas.
+`adaptive_admission` is an independent opt-in. Calculate its marks using the
+smallest worker shares before enabling it. Check `--check` and exercise a
+representative connection burst on the target capacity.
 
 1. Prepare the Linux service host and dedicated `zigveil` user/group.
 2. Copy the binary to `/usr/local/bin/zigveil` and a validated operator config to

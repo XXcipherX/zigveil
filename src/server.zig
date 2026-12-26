@@ -12,6 +12,7 @@ const relay_pipe = @import("relay_pipe.zig");
 const Signals = @import("signals.zig").Signals;
 const workers = @import("worker_control.zig");
 const Table = @import("per_ip.zig").Table;
+const Adaptive = @import("admission.zig").Adaptive;
 const WatchFailure = struct { side: @import("io_result.zig").Side, errno: linux.E };
 const Slot = struct {
     conn: Connection = undefined,
@@ -39,6 +40,7 @@ pub const Server = struct {
     signal_owner: ?Signals,
     worker_control: ?*workers.Control = null,
     limits: ?*const Table,
+    adaptive: ?Adaptive,
     counts: Counters = .{},
     io: net.Io = .{},
     listener_registered: bool = true,
@@ -92,6 +94,7 @@ pub const Server = struct {
             .signal_owner = signal_owner,
             .worker_control = mailbox,
             .limits = limits,
+            .adaptive = if (raw.adaptive_admission) Adaptive.init(raw.max_connections, raw.max_handshakes) else null,
             .io = io,
         };
     }
@@ -298,6 +301,12 @@ pub const Server = struct {
                 net.close(fd);
                 return err;
             };
+            if (self.adaptive) |*gate| {
+                if (gate.limited(now)) {
+                    self.reject(fd, .admission_paced, null);
+                    continue;
+                }
+            }
             var ip_index: u32 = undefined;
             if (self.limits) |table| {
                 const address = peer orelse {
@@ -331,6 +340,7 @@ pub const Server = struct {
                 .ip_index = ip_index,
             };
             self.counts.active += 1;
+            if (self.adaptive) |*gate| gate.acquired(self.counts.active, now);
             // Start immediately; already-arrived hello bytes need no extra turn.
             self.slots[index].conn.drive(&self.io, self.config, now, false, &self.counts);
             try self.reconcile(index);
@@ -350,6 +360,7 @@ pub const Server = struct {
         }
         if (slot.conn.stage == null) if (slot.staging) |staging| {
             self.stages.release(staging);
+            if (self.adaptive) |*gate| gate.released(self.counts.active, true);
             if (self.limits) |table| table.release(slot.ip_index, .staging);
             slot.staging = null;
         };
@@ -450,6 +461,7 @@ pub const Server = struct {
         if (self.limits) |table| table.release(slot.ip_index, if (slot.staging != null) .both else .connection);
         self.pool.release(index);
         self.counts.active -= 1;
+        if (self.adaptive) |*gate| gate.released(self.counts.active, slot.staging != null);
         self.counts.closed +%= 1;
     }
 
@@ -506,7 +518,7 @@ test "epoll interruption enters timer processing with an empty event batch" {
 test "admission configures accepted TCP sockets and rejects setup failure before taking a slot" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
-        \\ "max_connections":2,"max_handshakes":2,"relay_buffer_bytes":4096,"stats_interval_ms":0,
+        \\ "max_connections":4,"max_handshakes":4,"relay_buffer_bytes":4096,"stats_interval_ms":0,"adaptive_admission":true,
         \\ "per_ip":{"max_connections":2,"max_handshakes":2},
         \\ "tcp_keepalive":{"idle_seconds":180,"interval_seconds":15,"probes":5},"tcp_user_timeout_ms":120000}
     );
@@ -578,6 +590,8 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     try std.testing.expectEqual(@as(usize, 0), clients.recv(second.fd, &byte).ok);
     if (metrics.enabled) try std.testing.expectEqual(@as(u64, 1), server.io.metrics.get("close"));
     // Both reservations from the failed setup must already be available.
+    try std.testing.expectEqual(@as(u32, 1), server.adaptive.?.staged);
+    try std.testing.expect(server.adaptive.?.next_ms == null);
     const claim = table.admit(endpoint, server.now_ms).admitted;
     try std.testing.expectEqual(logging.Warning.ip_connections, table.admit(endpoint, server.now_ms).rejected);
     table.release(claim, .both);
@@ -593,7 +607,7 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
         \\ "per_ip":{"max_connections":2,"max_handshakes":2},
-        \\ "max_connections":2,"max_handshakes":2,"relay_buffer_bytes":4096}
+        \\ "max_connections":4,"max_handshakes":4,"relay_buffer_bytes":4096,"adaptive_admission":true}
     );
     defer config.deinit(std.testing.allocator);
     config.listen.ip4.port = 0;
@@ -639,6 +653,7 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
     try std.testing.expect(server.pool.resolve(stale) == null);
     try std.testing.expectEqual(indices[0], server.pool.resolve(survivor).?);
     try std.testing.expectEqual(staging, server.stages.free);
+    try std.testing.expectEqual(@as(u32, 1), server.adaptive.?.staged);
     table.release(table.admit(endpoint, 10).admitted, .both);
     try std.testing.expectEqual(@as(usize, 1), server.timers.len);
     for ([_]i32{ client, pair[0] }) |fd| try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
@@ -658,7 +673,7 @@ test "stop signals close the listener once and release every connection phase" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[{"sni":"example.com","backend":"127.0.0.1:9444"}],
         \\ "per_ip":{"max_connections":4,"max_handshakes":4},
-        \\ "max_connections":4,"max_handshakes":4,"stats_interval_ms":0}
+        \\ "max_connections":4,"max_handshakes":4,"stats_interval_ms":0,"adaptive_admission":true}
     );
     defer config.deinit(std.testing.allocator);
     // The fixture binds an ephemeral port without changing public config validation.
@@ -696,6 +711,7 @@ test "stop signals close the listener once and release every connection phase" {
         };
         server.counts.accepted += 1;
         server.counts.active += 1;
+        server.adaptive.?.acquired(server.counts.active, 0);
         if (phase != .hello) {
             try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &pair)));
             backends[at] = pair[0];
@@ -772,6 +788,8 @@ test "stop signals close the listener once and release every connection phase" {
         if (backend >= 0) try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(backend, linux.F.GETFD, 0)));
     }
     for (server.stages.entries) |entry| try std.testing.expect(!entry.used);
+    try std.testing.expectEqual(@as(u32, 0), server.adaptive.?.staged);
+    try std.testing.expect(server.adaptive.?.next_ms == null);
     var claims: [4]u32 = undefined;
     for (&claims) |*claim| claim.* = table.admit(config.listen, 1).admitted;
     for (claims) |claim| table.release(claim, .both);

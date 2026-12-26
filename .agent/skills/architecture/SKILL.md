@@ -58,6 +58,15 @@ An index is valid only for a still-pinned dimension. Rate-only and released
 dimensions must skip dereferencing it. Preserve full-key comparisons, bounded
 search and unexpired debt. See [per-IP accounting](../../../docs/DESIGN.md#per-ip-accounting).
 
+`admission.Adaptive` belongs to one Server and uses the partitioned C/H.
+An optional next-admission timestamp represents normal (absent) or pressure
+(present, even after expiry). Enter at either high mark on acquisition. Leave
+at both low marks on release. Count staging through prefix drain. Pass the
+post-transition active count and whether a stage was returned, including
+immediate closes and shutdown. Check hard capacity and pacing before per-IP.
+Only acquiring both slots advances pacing. Do not alter session deadlines,
+listener backoff or relay scheduling. See [adaptive admission](../../../docs/DESIGN.md#adaptive-admission).
+
 `connection.zig` owns connection transitions, offsets, EOF/FIN and deadlines.
 `linux_io.zig` supplies synchronous nonblocking operations. `server.zig` reconciles
 interest and performs teardown. `pool.zig` retains generations between uses;

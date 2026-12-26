@@ -104,6 +104,7 @@ pub const Raw = struct {
     max_connections: u32 = 1024,
     max_handshakes: u32 = 64,
     per_ip: PerIp = .{},
+    adaptive_admission: bool = false,
     relay_buffer_bytes: u32 = 65536,
     hello_timeout_ms: u32 = 5000,
     connect_timeout_ms: u32 = 5000,
@@ -263,6 +264,7 @@ test "exact canonical routes, missing and unknown names, fallback" {
     try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
     try std.testing.expectEqual(@as(u8, 1), config.raw.value.workers);
     try std.testing.expect(!config.raw.value.per_ip.enabled());
+    try std.testing.expect(!config.raw.value.adaptive_admission);
 }
 
 test "per-IP limits use process totals, zero disables, rate defaults to one second of burst" {
@@ -289,6 +291,9 @@ test "configuration rejects JSON coercions and duplicate keys before DNS" {
         "\"log_format\":1",
         "\"log_format\":\"0\"",
         "\"reuse_port\":\"false\"",
+        "\"adaptive_admission\":1",
+        "\"adaptive_admission\":\"true\"",
+        "\"adaptive_admission\":null",
         "\"per_ip\":null",
         "\"per_ip\":{\"max_connections\":1025}",
         "\"per_ip\":{\"max_handshakes\":65}",

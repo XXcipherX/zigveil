@@ -28,6 +28,7 @@ backend receives input that cannot select a route; after selection the stream is
 - One process with 1..16 serving owners, each with its own level-triggered epoll.
 - Startup-reserved pools and fixed rings; no serving-path heap allocation.
 - Optional process-wide per-IP limits on staging, live connections and admission rate.
+- Optional adaptive admission based on each worker's remaining local capacity.
 - Partial I/O, bounded backpressure, independent EOF/FIN in both directions.
 - Absolute hello/connect/prefix deadlines and optional relay idle timeout.
 - Readable live logs, configurable levels and optional JSON counter snapshots.
@@ -81,7 +82,8 @@ Changes limited to the root guides and Markdown under `docs/`, `.agent/`, or the
 benchmark/test README files use a short documentation-only path. The **CI result**
 job states which verification ran; code, configuration, tests, build and workflow
 changes retain the complete matrix. A manual **Linux CI** run always selects full
-verification, including for a documentation-only commit.
+verification, including for a documentation-only commit. A later push to the
+same branch leaves earlier Linux CI runs active.
 
 The manual **Benchmarks** workflow measures bulk, latency and connection churn
 with direct-origin controls on native amd64/arm64 runners. Set the JSON options to
@@ -223,6 +225,7 @@ NAT and indirect routing loops require operator checks; interfaces are not disco
 | `max_connections` | `1024` | Total slots per process; range 1..65536 |
 | `max_handshakes` | `64` | Total staging slots per process; range 1..max_connections |
 | `per_ip` | `{}` | Optional [source address limits](#per-ip-resource-protection), all disabled by default |
+| `adaptive_admission` | `false` | Enable [worker-local pacing](#adaptive-admission-control) under pool pressure |
 | `relay_buffer_bytes` | `65536` | Per direction; powers of two from 4096..65536 |
 | `hello_timeout_ms` | `5000` | Absolute pre-routing deadline; range 250..60000 |
 | `connect_timeout_ms` | `5000` | Separate absolute connect and prefix-send deadlines |
@@ -312,6 +315,33 @@ A full hash bucket refuses a new address until a record has no live claims and
 has refilled. See [table sizing and tradeoffs](docs/DESIGN.md#per-ip-accounting).
 Refusals count in `accepted` and `rejected`. Grouped warnings distinguish
 `ip_connections`, `ip_handshakes`, `ip_rate` and `ip_table_full` without logging IPs.
+
+### Adaptive admission control
+
+Set `"adaptive_admission": true` to slow new admissions when a worker is
+running low on slots. It works with or without `per_ip`. Each worker tracks
+its own live connections and staging slots, including pending connects and
+prefixes. Long-lived connections keep their deadlines and continue forwarding.
+
+* **Normal.** All available slots remain subject to the configured per-IP
+  limits. Reaching the high mark in either pool switches the worker to pressure
+  mode. The high mark is 7/8 of local capacity rounded down, at least one.
+* **Under pressure.** The worker spaces successful admissions, closing excess
+  sockets immediately. Normal admission resumes as soon as both pools are at
+  or below 3/4 occupancy rounded down, capped at one below each high mark.
+
+With the default single worker, 896 connections or 56 staging slots trigger
+pacing. The worker admits at most one new connection every 125 ms until both
+counts fall to 768 and 48 or lower. The interval spreads the staging places
+remaining at the high mark over one second, with at least one opportunity
+per second when capacity permits. Small pools can therefore see strict pacing.
+See [the exact formula](docs/DESIGN.md#adaptive-admission).
+
+Hard capacity checks come first. Paced refusals count as `rejected` and appear
+as `admission_paced` in grouped warnings. They spend no per-IP tokens. Per-IP
+failures leave the next admission opportunity available. A busy worker can
+reject a new client while another worker admits traffic. Sustained arrivals
+can still exhaust a pool. There is no waiting queue or priority by source.
 
 ### Fallback routing
 

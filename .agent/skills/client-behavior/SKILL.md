@@ -24,6 +24,11 @@ through prefix drain, even on fallback. A connection claim lasts through both
 FIN halves. An admission refusal closes before reading or selecting a backend.
 Do not treat IP, SNI or client-provided headers as an authenticated identity.
 
+`adaptive_admission` can refuse new connections when the selected worker
+is under pressure. A TCP connect can succeed before that close. The refusal
+does not spend an IP token or interrupt other connections, even from the same
+address. No application response or retry is generated.
+
 TCP fragmentation is supported. ClientHello can span at most 64 TLS handshake
 records and 64 KiB of inspected wire input. Each record payload is 1..16384 bytes.
 Fields and hostnames may cross records. Trailing staged bytes survive routing.

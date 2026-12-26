@@ -48,6 +48,28 @@ def worker_snapshots(daemon):
 
 
 class Workers(unittest.TestCase):
+    def test_adaptive_staging_uses_each_owners_actual_share(self):
+        with base.Origin() as origin, WorkerDaemon(
+                origin.address, workers=2, max_connections=32, max_handshakes=9, adaptive_admission=True,
+                hello_timeout_ms=60000, log_level="none") as daemon, contextlib.ExitStack() as stack:
+            with daemon.paused():
+                for _ in range(32):
+                    stack.enter_context(daemon.connect())
+            daemon.wait_for(lambda: daemon.snapshot()["accepted"] == 32)
+            counts, owners = worker_snapshots(daemon)
+            # Staging splits 5 + 4. Each owner must independently stop this
+            # burst at 4 and 3, even when the other owner is already pacing.
+            for owner in owners:
+                high = 4 if owner["worker"] == 0 else 3
+                self.assertEqual(min(high, owner["accepted"]), owner["active"], owners)
+            self.assertEqual(32 - counts["active"], counts["rejected"])
+            stack.close()
+            daemon.wait_for(lambda: daemon.snapshot()["active"] == 0)
+            with daemon.connect() as client:
+                client.sendall(base.hello())
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(base.hello(), base.all_bytes(client))
+
     def test_per_ip_one_process_budget_under_reuseport(self):
         for setting in ("max_handshakes", "max_connections", "rate_per_second"):
             limits = {setting: 3} if setting != "rate_per_second" else {"rate_per_second": 1, "burst": 3}

@@ -9,6 +9,7 @@
   "workers": 1,
   "max_connections": 1024,
   "max_handshakes": 64,
+  "adaptive_admission": false,
   "per_ip": {
     "max_handshakes": 0,
     "max_connections": 0,

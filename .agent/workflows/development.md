@@ -39,6 +39,8 @@ Mixed changes, unknown paths, missing base history and manual dispatch select fu
 verification. Keep NUL-delimited paths and --no-renames so deleted/renamed code
 cannot hide behind a new documentation path. CI result must fail on a failed or
 cancelled required job and clearly identify a documentation-only result.
+Keep Linux CI runs independent. A new push must not cancel an earlier run on
+the same branch. Check the result for each requested SHA separately.
 Full Linux validation explicitly selects amd64/arm64 baseline and amd64
 x86_64_v3, matching production image profiles. Pass the matrix CPU to every build,
 test, fuzz and optional benchmark-tool build. The default ordinary build is baseline.
@@ -106,6 +108,10 @@ and stop cleanup. Run the IPv4/IPv6 tests in `test/integration.py` and reuseport
 bursts in `test/workers.py` including TSan. For enabled revision measurements,
 set `per_ip` and `baseline_per_ip` only on supported binaries. Keep ordinary
 fast builds, exercise churn and treat any refusal as a failed performance trial.
+For adaptive admission, check both pool boundaries, unequal worker shares,
+same-batch pressure, prefix recovery and forwarding on existing relays.
+Match both per-IP settings when benchmarking the incremental pacing cost.
+Use low-pressure workloads there and exercise actual shedding in Linux CI.
 
 5. Review the full diff for unchecked arithmetic, stale slices, prefix offsets,
    backpressure masks, FIN ordering, fd/token reuse, deadline progress and teardown.

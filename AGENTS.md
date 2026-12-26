@@ -73,6 +73,10 @@ Read the relevant project guides before changing behavior:
     release within a bucket. Never evict live claims or unpaid token debt.
     Handshakes own staging through prefix drain. Return outstanding claims on
     every setup failure and drop. No client addresses in logs or relay locks.
+21. Adaptive admission is optional and worker-local. Use each owner's actual
+    connection/staging shares and post-transition occupancy. Check hard capacity,
+    pacing, then per-IP limits. Advance pacing only on successful reservations.
+    Never evict, shorten deadlines or change forwarding for existing connections.
 
 ## Change discipline
 

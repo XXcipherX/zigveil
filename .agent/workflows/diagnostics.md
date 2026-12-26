@@ -60,7 +60,7 @@ restart. The selected IPv4 (otherwise IPv6) still undergoes self-target checks.
 | `routed` / `fallback_routed` | All selected endpoints / fallback subset; selection precedes connect |
 | `invalid_client_hello` | Framing/name/inspection failure or partial EOF, including successfully forwarded fallback input |
 | `connect_failures` | Selected target IP, routing/firewall and backend listener |
-| `rejected` | Per-IP or local capacity, socket setup, epoll watch pressure or unsupported peer/PROXY metadata |
+| `rejected` | Per-IP limits, local capacity or pacing, socket setup, epoll watch pressure or unsupported peer/PROXY metadata |
 | `accept_errors` | Pending connection errors or fd/memory pressure; only resource pressure backs off |
 | `timeouts` | Absolute hello/connect/prefix or established idle deadline |
 | `io_errors` | Aggregate fatal socket outcomes; inspect side/operation and cause below |
@@ -72,6 +72,12 @@ Grouped warnings distinguish `ip_handshakes` (staging through prefix drain),
 reflect churn across many addresses. Check NAT fan-in and the configured burst
 before raising limits. `connection_capacity` and `handshake_capacity` remain
 local pool shortages. `metadata_failed` in phase accept means missing peer data.
+
+`admission_paced` signals worker-local pressure. Compare `worker_stats` with
+that owner's C/H shares, including remainders. A staging shortage can occur
+with low active totals. Investigate hello, connect and prefix retention.
+Pacing persists until both pools recover below their low marks or reach them.
+It does not pause the listener, charge an IP token or close existing sessions.
 
 Partial hello expiry can select fallback and still increments timeouts; empty
 expiry closes. Classifier counters are observations, not necessarily drops. Debug

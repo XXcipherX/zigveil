@@ -102,6 +102,7 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | `buffer.zig` | Fixed ring indices and readable/writable spans |
 | `pool.zig` | Single-owner freelist, token generations and stale-event checks |
 | `per_ip.zig` | Optional process-wide admission table and token accounting |
+| `admission.zig` | Optional worker-local pressure state and admission spacing |
 | `linux_io.zig` | Socket/clock/address syscall boundary and diagnostics |
 | `relay_pipe.zig` | Owner-local pipe handles and callback-local borrowed debt |
 | `runtime.zig` | Multi-owner startup gate, signal coordination, snapshots, stop/join |
@@ -275,6 +276,52 @@ Socket setup failure rolls back both concurrency claims. Once admitted,
 prefix releases only staging in reconcile. Fatal setup, stale events, deadline
 fallback, epoll pressure and shutdown use the same ownership boundaries.
 No relay pump reads admission state.
+
+### Adaptive admission
+
+Like [Envoy's overload manager](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/operations/overload_manager),
+the admission decision considers the resource closest to exhaustion. Each
+Server can spend only its own slots. Process totals could conceal an exhausted
+worker, and an aggregate decision could throttle owners with spare capacity.
+RSS depends on touched pages and kernel buffers. CPU and throughput cannot
+distinguish productive forwarding from a shortage of staging slots. Use
+actual local reservations, which also capture silent clients, slow connects
+and stalled prefixes. Changes are synchronous with slot and stage ownership.
+
+`adaptive_admission` defaults to false. With it enabled, each Server keeps a
+local stage count, reads its existing active count and precomputes the marks
+after partitioning. For each local capacity `n` use
+`high = max(1, floor(7n/8))` and `low = min(high - 1, floor(3n/4))`.
+Acquiring both slots and reaching either high mark enters pressure. This
+leaves about one eighth of each pool for further work and another eighth
+between modes to avoid repeated switches. A one-place pool can only trigger
+when full. Release staging on prefix drain or drop. After each release, both
+counts at or below their low marks clear pressure and cancel pacing immediately.
+
+In pressure mode each successful reservation sets the earliest next admission
+to `now + ceil(1000 / max(1, H - high(H)))` milliseconds, where H is the local
+staging capacity. The policy spreads a burst across roughly a second of
+staging headroom, with a minimum interval of one millisecond. These are policy
+choices, independent of client deadlines. One admission after a quiet interval
+keeps progress possible even when long-lived relays hold occupancy high.
+No credit accumulates. This limits the speed of new reservations, with no
+guarantee that a sustained workload cannot fill the last slots.
+
+Check hard capacity, then pacing, then the shared per-IP policy. Skip both
+the table and socket setup for a paced refusal. Only successful slot allocation
+advances the pacing deadline. Failed setup retains its existing per-IP token
+cost. Reject excess accepts within the original 64-attempt budget. Keep
+listener backoff for actual kernel pressure separate. Each decision costs
+O(1) local work using the existing monotonic timestamp. No background sampling,
+new timer, counters on relay I/O, cross-worker signal or queue is needed.
+Established connections keep their original FIN, timeout and routing behavior.
+
+[mtproto.zig pauses accepts near 90%](https://github.com/sleep3r/mtproto.zig/blob/1d83e14cda50ff1595c134fde1bc4d93df6fc771/src/proxy/proxy.zig#L3006-L3030)
+and [resumes near 80%](https://github.com/sleep3r/mtproto.zig/blob/1d83e14cda50ff1595c134fde1bc4d93df6fc771/src/proxy/proxy.zig#L2930-L2936)
+of global connection capacity. Zigveil has two independent local bottlenecks.
+A full pause could strand unused slots behind long-lived tunnels with idle
+expiry disabled. Pacing keeps that capacity reachable without scanning slots
+or reclaiming already admitted clients.
 
 ### Default backend selection
 

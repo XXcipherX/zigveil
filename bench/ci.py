@@ -700,11 +700,12 @@ def configure_comparison(args, options):
     args.admission = {}
     args.baseline_admission = {}
     for prefix, settings in (("", args.admission), ("baseline_", args.baseline_admission)):
-        key = prefix + "per_ip"
-        if key in options:
-            if args.compare or (prefix and not args.baseline) or not isinstance(options[key], dict):
-                raise ValueError(f"{key} requires a settings object and an ordinary matching binary")
-            settings["per_ip"] = options[key]
+        for field, kind in (("per_ip", dict), ("adaptive_admission", bool)):
+            key = prefix + field
+            if key in options:
+                if args.compare or (prefix and not args.baseline) or type(options[key]) is not kind:
+                    raise ValueError(f"{key} requires {kind.__name__} and an ordinary matching binary")
+                settings[field] = options[key]
     workers = options.get("workers", 1)
     if type(workers) is not int or workers not in (1, 2, 4):
         raise ValueError("workers must be 1, 2 or 4")
@@ -758,7 +759,7 @@ def main():
     args = parser.parse_args()
     options = json.loads(args.options)
     if set(options) - {"chunk_bytes", "inflight_bytes", "warmup", "warmup_bytes", "variants", "drain_timeout", "generator", "generator_workers", "origin", "origin_io", "baseline_ring", "baseline_processes", "cpu", "relay_splice", "baseline_splice",
-                       "workers", "compare", "per_ip", "baseline_per_ip"}:
+                       "workers", "compare", "per_ip", "baseline_per_ip", "adaptive_admission", "baseline_adaptive_admission"}:
         parser.error("unknown laboratory option")
     args.chunk_bytes, args.inflight_bytes = int(options.get("chunk_bytes", 65536)), int(options.get("inflight_bytes", 262144))
     args.warmup, args.drain_timeout = float(options.get("warmup", 1)), float(options.get("drain_timeout", 15))

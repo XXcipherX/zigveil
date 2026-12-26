@@ -89,6 +89,7 @@ gh workflow run benchmarks.yml -f architecture=amd64 -f duration=10 -f repeats=6
 | `relay_splice` | true | Production splice path; false provides a buffered control |
 | `baseline_splice` | baseline build default | Explicit splice build option for comparisons with a revision supporting it |
 | `per_ip`, `baseline_per_ip` | omitted | Independent daemon `per_ip` objects for the candidate (including metrics) and baseline in ordinary runs |
+| `adaptive_admission`, `baseline_adaptive_admission` | omitted | Independent booleans for worker-local pacing in ordinary runs |
 
 To measure enabled admission against a revision without support, include
 `"per_ip":{"max_handshakes":48,"max_connections":1024,"rate_per_second":100000}`
@@ -98,6 +99,13 @@ runs as code plus configuration comparisons. The generator shares one loopback
 address. Keep its burst and concurrency within the configured budget. Every
 rejection still fails the trial. Use churn for admission cost and established
 streams for relay cost. Each trial retains its effective config.
+
+For the incremental adaptive comparison, match `per_ip` and `baseline_per_ip`
+and enable only `"adaptive_admission":true` on the new binary. Keep occupancy
+below the local high marks. This measures the cost of checking pressure during
+successful traffic. Deliberate refusals, hysteresis and recovery belong in
+the deterministic and real-socket suites. Worker and CPU profile sweeps
+reject admission overrides to preserve their controlled configurations.
 
 For example, `-f 'options={"variants":["baseline","candidate"],"baseline_ring":16384}'`
 compares the requested candidate ring against a 16 KiB baseline. The summary

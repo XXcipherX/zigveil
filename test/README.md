@@ -4,6 +4,9 @@ The Linux suites exercise per-IP staging release before connection close,
 address isolation on loopback, IPv6 listeners, rate history across empty EOF
 and simultaneous same-source accepts on separate reuseport workers. The worker
 suite repeats the shared-budget checks under ThreadSanitizer in Linux CI.
+Adaptive cases cover staggered worker capacities, a whole accept burst,
+pressure from silent handshakes or established relays, recovery on prefix drain
+and interaction with IP quotas. Existing relays exchange bytes during pacing.
 
 `zig build test` imports parser, name, config, buffer, pool, timers, connection, server and
 Linux syscall-boundary tests.
@@ -55,6 +58,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Time | Hello/connect/prefix/idle expiry and disabled established idle |
 | Lifetime | Pool exhaustion, role/generation tokens and stale events after reuse |
 | Per-IP accounting | Exact and mapped keys, collisions, fixed table exhaustion, partial refill, stale timestamps, concurrent spending, setup rollback, epoll pressure and all shutdown phases |
+| Adaptive admission | Both occupancy thresholds and hysteresis, precise pacing boundaries, no accumulated credit, smallest pool, uneven shares and bounded arithmetic |
 | Timers | Indexed insertion/update/cancellation/reuse against an independent randomized model |
 
 `zig build fuzz -Doptimize=safe` runs seeded random input, structured field

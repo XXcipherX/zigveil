@@ -984,6 +984,64 @@ class Integration(unittest.TestCase):
                 self.assertEqual(hello(), all_bytes(client))
             self.assert_clean_drain(proxy)
 
+    def test_adaptive_staging_paces_a_batch_then_recovers_without_spending_ip_quota(self):
+        with Origin() as origin, Daemon(
+                origin.address, adaptive_admission=True, fallback=origin.address,
+                per_ip={"rate_per_second": 1, "burst": 4}, hello_timeout_ms=60000,
+                max_connections=16, max_handshakes=4) as proxy, contextlib.ExitStack() as stack:
+            with proxy.paused():
+                held = [stack.enter_context(proxy.connect()) for _ in range(3)]
+                refused = stack.enter_context(proxy.connect())
+                refused.sendall(b"never route to fallback")
+            self.assert_closed(refused)
+            counts = proxy.snapshot()
+            self.assertEqual((3, 1, 0), (counts["active"], counts["rejected"], counts["fallback_routed"]))
+            # Draining one prefix returns staging to the low mark, even though
+            # the relay remains active. The fourth token is still available.
+            held[0].sendall(hello())
+            self.assertEqual(hello(), exact(held[0], len(hello())))
+            with proxy.connect() as fourth:
+                fourth.sendall(hello())
+                fourth.shutdown(socket.SHUT_WR)
+                self.assertEqual(hello(), all_bytes(fourth))
+            stack.close()
+            self.assert_clean_drain(proxy)
+            proxy.wait_for(lambda: "admission_paced=1" in proxy.logs())
+            self.assertEqual(1, proxy.snapshot()["rejected"])
+
+    def test_adaptive_live_relays_keep_forwarding_and_paced_admission_reopens(self):
+        with Origin() as origin, Daemon(
+                origin.address, adaptive_admission=True, max_connections=4, max_handshakes=4,
+                per_ip={"max_connections": 3}, idle_timeout_ms=0) as proxy, contextlib.ExitStack() as stack:
+            wire = hello()
+            for _ in range(2):
+                client = stack.enter_context(proxy.connect())
+                client.sendall(wire)
+                self.assertEqual(wire, exact(client, len(wire)))
+            with proxy.paused():
+                third = stack.enter_context(proxy.connect())
+                third.sendall(wire)
+                refused = stack.enter_context(proxy.connect())
+            self.assert_closed(refused)
+            self.assertEqual(wire, exact(third, len(wire)))
+            client.sendall(b"still live")
+            self.assertEqual(b"still live", exact(client, 10))
+            proxy.wait_for(lambda: "admission_paced=1" in proxy.logs())
+            time.sleep(1.05)
+            # The expired interval allows one admission. An IP denial must
+            # neither relax the static limit nor consume that opportunity.
+            with proxy.connect() as refused_by_ip:
+                self.assert_closed(refused_by_ip)
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=5,
+                                          source_address=("127.0.0.2", 0)) as other:
+                other.sendall(wire)
+                self.assertEqual(wire, exact(other, len(wire)))
+                counts = proxy.snapshot()
+                self.assertEqual((4, 2), (counts["active"], counts["rejected"]))
+            stack.close()
+            self.assert_clean_drain(proxy)
+            proxy.wait_for(lambda: "ip_connections=1" in proxy.logs())
+
     def test_admission_warning_identifies_the_exhausted_pool(self):
         for capacity, cause in ((1, "connection_capacity"), (2, "handshake_capacity")):
             with self.subTest(cause=cause), Origin() as origin, Daemon(
@@ -1230,6 +1288,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"fallback=true fallback_proxy_protocol=0", result.stderr)
             self.assertIn(b"buffers=655360 bytes", result.stderr)
+            self.assertNotIn(b"per-IP table=", result.stderr)
+            self.assertNotIn(b"adaptive admission", result.stderr)
             self.assertNotIn(b"Zigveil ", result.stderr)
             config["fallback_proxy_protocol"] = 2
             path.write_text(json.dumps(config), encoding="utf-8")
@@ -1237,6 +1297,13 @@ class Integration(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"fallback=true fallback_proxy_protocol=2", result.stderr)
             self.assertIn(b"buffers=655464 bytes", result.stderr)  # Two 52-byte PROXY v2 reservations.
+            config.update(workers=2, per_ip={"max_connections": 3}, adaptive_admission=True)
+            path.write_text(json.dumps(config), encoding="utf-8")
+            result = subprocess.run([BINARY, "--check", str(path)], capture_output=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn(b"buffers=655464 bytes", result.stderr)
+            self.assertRegex(result.stderr, rb"per-IP table=[1-9]\d* bytes")
+            self.assertIn(b"adaptive admission enabled per worker", result.stderr)
             config["unexpected_key"] = True
             path.write_text(json.dumps(config), encoding="utf-8")
             result = subprocess.run([BINARY, str(path)], capture_output=True, timeout=5)

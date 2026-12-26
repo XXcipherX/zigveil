@@ -11,6 +11,9 @@ Existing JSON event consumers and configurations need no change.
 Omitted `per_ip` keeps all source limits off. Older binaries reject this new
 key, even with zero limits. Retain the old JSON for rollback. A restart resets
 token history. Check `--check` for the additional table reservation when enabled.
+`adaptive_admission` defaults to false. Omit it on rollback to an older binary.
+If worker counts change, review each local pressure threshold and admission
+interval. The process-wide source limits stay the same.
 
 1. Preserve the current binary, commit identity and configuration for rollback.
 2. Verify the new binary's CI, exact Zig 0.17.1 version and resource contract.

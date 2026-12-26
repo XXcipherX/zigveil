@@ -7,9 +7,6 @@ permissions:
   contents: read
 env:
   ZIG_VERSION: '0.17.1'
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   changes:
     name: Select verification scope

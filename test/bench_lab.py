@@ -40,6 +40,11 @@ class Laboratory(unittest.TestCase):
         self.assertEqual({}, args.baseline_admission)
         ci.configure_comparison(args, {"per_ip": settings, "baseline_per_ip": settings})
         self.assertEqual(args.admission, args.baseline_admission)
+        ci.configure_comparison(args, {"per_ip": settings, "baseline_per_ip": settings, "adaptive_admission": True})
+        self.assertEqual({"per_ip": settings, "adaptive_admission": True}, args.admission)
+        self.assertEqual({"per_ip": settings}, args.baseline_admission)
+        with self.assertRaises(ValueError):
+            ci.configure_comparison(args, {"adaptive_admission": 1})
         with self.assertRaises(ValueError):
             ci.configure_comparison(args, {"compare": "amd64-v3", "per_ip": settings})
 
@@ -397,6 +402,7 @@ class Laboratory(unittest.TestCase):
                                      "--native-binary", NATIVE, "--duration", "1", "--repeats", "1",
                                      "--workloads", "bulk:10", "--profiling", "basic",
                                      "--options", '{"variants":["baseline","candidate"],"warmup":0.05,'
+                                                  '"adaptive_admission":true,'
                                                   '"per_ip":{"max_handshakes":48,"max_connections":1024,"rate_per_second":100000}}',
                                      "--output", directory], capture_output=True, text=True, timeout=30)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -405,6 +411,7 @@ class Laboratory(unittest.TestCase):
             for path in Path(directory).glob("*/config.json"):
                 variant = json.loads(path.with_name("record.json").read_text())["variant"]
                 self.assertEqual(variant == "candidate", "per_ip" in json.loads(path.read_text()))
+                self.assertEqual(variant == "candidate", "adaptive_admission" in json.loads(path.read_text()))
             for record in records:
                 self.assertTrue(record["passed"], record)
                 self.assertNotIn("dataplane", record)
