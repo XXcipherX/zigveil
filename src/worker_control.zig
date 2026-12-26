@@ -99,21 +99,34 @@ pub fn combine(target: *Snapshot, source: Snapshot) void {
     };
 }
 
-/// A futex mutex protects complete log writes only, never sockets or snapshots.
-pub const Writer = struct {
-    sink: logging.Sink,
+/// Process-private. Each log sink and each protected admission bucket has
+/// its own lock. Never nest them or hold a bucket lock across I/O.
+pub const Mutex = struct {
     state: std.atomic.Value(u32) = .init(0),
 
-    pub fn write(context: ?*anyopaque, bytes: []const u8) void {
-        const self: *Writer = @ptrCast(@alignCast(context.?));
+    pub fn lock(self: *Mutex) void {
         if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) != null) {
             while (self.state.swap(2, .acquire) != 0) {
                 _ = linux.futex_4arg(&self.state, .{ .cmd = .WAIT, .private = true }, 2, null);
             }
         }
-        defer if (self.state.swap(0, .release) == 2) {
+    }
+
+    pub fn unlock(self: *Mutex) void {
+        if (self.state.swap(0, .release) == 2) {
             _ = linux.futex_3arg(&self.state.raw, .{ .cmd = .WAKE, .private = true }, 1);
-        };
+        }
+    }
+};
+
+pub const Writer = struct {
+    sink: logging.Sink,
+    mutex: Mutex = .{},
+
+    pub fn write(context: ?*anyopaque, bytes: []const u8) void {
+        const self: *Writer = @ptrCast(@alignCast(context.?));
+        self.mutex.lock();
+        defer self.mutex.unlock();
         self.sink.write(self.sink.context, bytes);
     }
 };

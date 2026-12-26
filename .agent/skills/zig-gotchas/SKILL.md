@@ -18,7 +18,7 @@ description: Zig 0.17.1 API and Linux syscall details relevant to this project's
 - `std.Build.createModule` plus `addExecutable(.{ .root_module = ... })`.
 - `std.json.parseFromSlice` can coerce strings and floats to integers, numeric
   tags to enums and arrays to byte strings. Keep the config object hooks on
-  Raw, RawRoute and TcpKeepalive. Reject duplicate and unknown keys after
+  Raw, RawRoute, PerIp and TcpKeepalive. Reject duplicate and unknown keys after
   unescaping and retain the parsed owner through serving.
 
 Check the installed 0.17.1 standard library or the tagged official source before
@@ -94,6 +94,11 @@ Zig 0.17 `@bitCast` uses logical bits, independent of byte order. Use
 The remaining signed/unsigned scalar bitcasts only encode negative syscall errno
 in test fixtures. Audit generated code as well as semantics after compiler changes.
 Socket creation and accept4 include NONBLOCK and CLOEXEC atomically.
+With `per_ip` enabled, pass storage and a fresh socklen to accept4. Validate
+the length before reading family. `std.Io.net.Ip6Address.fromAny` normalizes
+IPv4 into mapped bytes. Only these bytes form the key. Keep both pointers
+null with protection off. Use the existing process-private futex primitive
+for bucket locks and preserve acquire/release ordering.
 TCP keepalive uses SO_KEEPALIVE at SOL.SOCKET and KEEPIDLE/KEEPINTVL/KEEPCNT at
 IPPROTO.TCP. Linux accepts 1..32767 seconds and 1..127 probes; USER_TIMEOUT takes
 0..INT_MAX milliseconds. Validate before narrowing to i32. A null keepalive or

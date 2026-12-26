@@ -27,6 +27,7 @@ backend receives input that cannot select a route; after selection the stream is
 - IPv4/IPv6 or hostname backends, exact ASCII SNI names and an optional fallback.
 - One process with 1..16 serving owners, each with its own level-triggered epoll.
 - Startup-reserved pools and fixed rings; no serving-path heap allocation.
+- Optional process-wide per-IP limits on staging, live connections and admission rate.
 - Partial I/O, bounded backpressure, independent EOF/FIN in both directions.
 - Absolute hello/connect/prefix deadlines and optional relay idle timeout.
 - Readable live logs, configurable levels and optional JSON counter snapshots.
@@ -221,6 +222,7 @@ NAT and indirect routing loops require operator checks; interfaces are not disco
 | `fallback_proxy_protocol` | `0` | `0`: raw fallback stream; `2`: prepend PROXY v2 to fallback only; requires `fallback` |
 | `max_connections` | `1024` | Total slots per process; range 1..65536 |
 | `max_handshakes` | `64` | Total staging slots per process; range 1..max_connections |
+| `per_ip` | `{}` | Optional [source address limits](#per-ip-resource-protection), all disabled by default |
 | `relay_buffer_bytes` | `65536` | Per direction; powers of two from 4096..65536 |
 | `hello_timeout_ms` | `5000` | Absolute pre-routing deadline; range 250..60000 |
 | `connect_timeout_ms` | `5000` | Separate absolute connect and prefix-send deadlines |
@@ -269,6 +271,49 @@ reach its configured application idle deadline. Kernel ETIMEDOUT follows ordinar
 connect/I/O errno accounting; the `timeouts` counter tracks application deadlines.
 See [Linux TCP options](https://man7.org/linux/man-pages/man7/tcp.7.html) and the
 [kernel timers](https://github.com/torvalds/linux/blob/master/net/ipv4/tcp_timer.c).
+
+### Per-IP resource protection
+
+The optional `per_ip` object limits new TCP admissions across all workers of
+one process. For example, a deployment with 64 staging slots and 1024 connection
+slots could add this field after checking legitimate bursts on its busiest NAT.
+
+```json
+"per_ip": {
+  "max_handshakes": 8,
+  "max_connections": 64,
+  "rate_per_second": 20,
+  "burst": 40
+}
+```
+
+| Integer field | Meaning |
+| --- | --- |
+| `max_handshakes` | Staging slots held by this IP, from admission through ClientHello, backend connect and complete prefix send. At most the process `max_handshakes`. |
+| `max_connections` | Live slots including handshakes and half-closed streams. At most the process `max_connections`. |
+| `rate_per_second` | New admissions per second averaged over time, up to 1,000,000. A token bucket refills continuously with millisecond precision. |
+| `burst` | Initial and maximum tokens. Omitted or zero uses one second of rate. A positive burst requires a rate and cannot exceed 60 seconds of rate or 1,000,000. |
+
+Each of the first three limits is independent and defaults to zero (off).
+The key is the TCP peer's exact IPv4 or IPv6 address, ignoring the port.
+Mapped IPv4 uses the IPv4 key. A CGNAT gateway, VPN exit or upstream proxy can
+represent many users. Size limits for their combined demand or leave them off.
+Different IPv6 addresses have separate budgets. External reuseport processes
+also have separate budgets. Client data cannot supply a different identity.
+
+Local capacity and concurrent limits are checked before spending a token.
+An admission consumes one token even if socket setup, parsing or connect fails.
+Closing returns concurrent capacity immediately and leaves rate history intact.
+Excess sockets close before routing, including when fallback is configured.
+This operates after TCP accept and cannot protect the SYN queue.
+
+`--check` reports the extra fixed table reservation separately from buffers.
+A full hash bucket refuses a new address until a record has no live claims and
+has refilled. See [table sizing and tradeoffs](docs/DESIGN.md#per-ip-accounting).
+Refusals count in `accepted` and `rejected`. Grouped warnings distinguish
+`ip_connections`, `ip_handshakes`, `ip_rate` and `ip_table_full` without logging IPs.
+
+### Fallback routing
 
 Fallback is selected once, before connecting. It uses the same prefix and relay
 engine as a known SNI route. The parser's limits constrain inspection rather than

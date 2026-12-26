@@ -48,6 +48,29 @@ def worker_snapshots(daemon):
 
 
 class Workers(unittest.TestCase):
+    def test_per_ip_one_process_budget_under_reuseport(self):
+        for setting in ("max_handshakes", "max_connections", "rate_per_second"):
+            limits = {setting: 3} if setting != "rate_per_second" else {"rate_per_second": 1, "burst": 3}
+            with self.subTest(setting=setting), base.Origin() as origin, WorkerDaemon(
+                    origin.address, per_ip=limits, max_connections=64, max_handshakes=64,
+                    hello_timeout_ms=60000, log_level="none") as daemon, contextlib.ExitStack() as stack:
+                # Queue the entire burst before either owner can charge a token.
+                with daemon.paused():
+                    for _ in range(32):
+                        stack.enter_context(daemon.connect())
+                daemon.wait_for(lambda: daemon.snapshot()["accepted"] == 32)
+                counts, owners = worker_snapshots(daemon)
+                self.assertTrue(all(w["accepted"] > 0 for w in owners), owners)
+                self.assertEqual((3, 29, 0), (counts["active"], counts["rejected"], counts["closed"]))
+                self.assertEqual(3, sum(w["active"] for w in owners))
+                stack.close()
+                daemon.wait_for(lambda: daemon.snapshot()["closed"] == 3)
+                if setting != "rate_per_second":
+                    with daemon.connect() as client:
+                        client.sendall(base.hello())
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(base.hello(), base.all_bytes(client))
+
     def test_multiple_listeners_route_on_distinct_workers_and_aggregate_bytes(self):
         with base.Origin() as origin, WorkerDaemon(origin.address, max_connections=67, max_handshakes=35,
                                                    log_level="debug", relay_buffer_bytes=65536) as daemon:
@@ -216,6 +239,7 @@ if __name__ == "__main__":
     base.Daemon = WorkerDaemon
     # Reuse real protocol/FIN/pressure checks without copying their harness.
     selected = (
+        "test_per_ip_stage_connection_and_address_lifetimes",
         "test_text_startup_banner_matches_binary_and_process_config",
         "test_json_startup_preserves_filtered_events",
         "test_byte_preservation_fragmentation_and_large_pq_shaped_prefix",

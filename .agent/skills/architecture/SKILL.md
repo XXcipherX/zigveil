@@ -47,6 +47,17 @@ diagnostic maxima use max. Keep the uncommon errno publication on failure only.
 No atomic byte increments, socket handoff or shared relay pipe pair is allowed.
 Single-owner runLoop(false) must compile out control/heartbeat work.
 
+`main` owns the optional `per_ip.Table` for the full process lifetime. Pass
+one borrowed handle through Runtime to every Server before spawning. Only the
+address accounting is shared. Never partition per-IP budgets, inspect another
+owner's pools or hold a bucket lock across I/O or logging. Single-owner mode
+skips the mutex. Check capacity before charging, and roll back concurrent claims
+on socket setup failure. Keep the token spent. Reconcile returns the handshake
+claim with staging. Drop returns the connection claim plus any retained stage.
+An index is valid only for a still-pinned dimension. Rate-only and released
+dimensions must skip dereferencing it. Preserve full-key comparisons, bounded
+search and unexpired debt. See [per-IP accounting](../../../docs/DESIGN.md#per-ip-accounting).
+
 `connection.zig` owns connection transitions, offsets, EOF/FIN and deadlines.
 `linux_io.zig` supplies synchronous nonblocking operations. `server.zig` reconciles
 interest and performs teardown. `pool.zig` retains generations between uses;

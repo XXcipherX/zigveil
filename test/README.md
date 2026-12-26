@@ -1,5 +1,10 @@
 # Verification
 
+The Linux suites exercise per-IP staging release before connection close,
+address isolation on loopback, IPv6 listeners, rate history across empty EOF
+and simultaneous same-source accepts on separate reuseport workers. The worker
+suite repeats the shared-budget checks under ThreadSanitizer in Linux CI.
+
 `zig build test` imports parser, name, config, buffer, pool, timers, connection, server and
 Linux syscall-boundary tests.
 Parser cases live in `src/client_hello_test.zig`, imported by both unit and fuzz
@@ -49,6 +54,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Shared kernel queues | Exact prefix ordering, empty borrow/return, slow writes and ring spills, uneven reads at fairness boundaries, source EAGAIN and page pressure, both FIN orders, RST/EPIPE/ENOTCONN, allocation failure, reuse and small/large phase transitions |
 | Time | Hello/connect/prefix/idle expiry and disabled established idle |
 | Lifetime | Pool exhaustion, role/generation tokens and stale events after reuse |
+| Per-IP accounting | Exact and mapped keys, collisions, fixed table exhaustion, partial refill, stale timestamps, concurrent spending, setup rollback, epoll pressure and all shutdown phases |
 | Timers | Indexed insertion/update/cancellation/reuse against an independent randomized model |
 
 `zig build fuzz -Doptimize=safe` runs seeded random input, structured field

@@ -7,8 +7,8 @@ const outcome = @import("io_result.zig");
 
 pub const Level = enum(u8) { none, @"error", warn, info, debug };
 pub const Format = enum { text, json };
-const message_capacity = 640;
-const line_capacity = 4096;
+const message_capacity = 768;
+const line_capacity = 4800;
 
 pub const Bytes = struct {
     value: u64,
@@ -62,13 +62,32 @@ pub const Context = struct {
     side: ?outcome.Side = null,
     operation: ?outcome.Operation = null,
 };
-pub const Warning = enum { connect_failures, connect_timeouts, prefix_timeouts, connection_capacity, handshake_capacity, accept_pressure, epoll_pressure, socket_setup, metadata_failed, network_failures };
+pub const Warning = enum {
+    connect_failures,
+    connect_timeouts,
+    prefix_timeouts,
+    connection_capacity,
+    handshake_capacity,
+    ip_connections,
+    ip_handshakes,
+    ip_rate,
+    ip_table_full,
+    accept_pressure,
+    epoll_pressure,
+    socket_setup,
+    metadata_failed,
+    network_failures,
+};
 const Warnings = struct {
     connect_failures: u64 = 0,
     connect_timeouts: u64 = 0,
     prefix_timeouts: u64 = 0,
     connection_capacity: u64 = 0,
     handshake_capacity: u64 = 0,
+    ip_connections: u64 = 0,
+    ip_handshakes: u64 = 0,
+    ip_rate: u64 = 0,
+    ip_table_full: u64 = 0,
     accept_pressure: u64 = 0,
     epoll_pressure: u64 = 0,
     socket_setup: u64 = 0,

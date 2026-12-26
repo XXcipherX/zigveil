@@ -5,6 +5,7 @@ const Config = @import("config.zig").Config;
 const Server = @import("server.zig").Server;
 const Logger = @import("log.zig").Logger;
 const Runtime = @import("runtime.zig").Runtime;
+const Table = @import("per_ip.zig").Table;
 
 // Minimal keeps startup I/O explicit; hostname resolution ends before serving.
 pub fn main(init: std.process.Init.Minimal) u8 {
@@ -48,20 +49,26 @@ fn run(init: std.process.Init.Minimal, log: *Logger) !void {
     if (check) {
         try net.checkWorkerFdLimit(config.raw.value.max_connections, config.raw.value.workers);
         net.print("zigveil: config valid; routes={d} fallback={} fallback_proxy_protocol={d} workers={d} buffers={d} bytes; fd limit sufficient\n", .{ config.routes.len, config.fallback != null, config.raw.value.fallback_proxy_protocol, config.raw.value.workers, Config.bufferBytes(config.raw.value) });
+        if (config.raw.value.per_ip.enabled()) net.print("zigveil: per-IP table={d} bytes\n", .{Table.bytes(config.raw.value)});
         return;
     }
+    // Keep the table alive through partial startup, all worker joins and
+    // single-owner teardown. Size it before partitioning the process totals.
+    const table = try Table.init(std.heap.page_allocator, config.raw.value);
+    defer if (table) |*value| value.deinit(std.heap.page_allocator);
+    const limits = if (table) |*value| value else null;
     if (config.raw.value.workers > 1) {
-        return runWorkers(&config, log);
+        return runWorkers(&config, log, limits);
     }
-    var server = try Server.init(std.heap.page_allocator, &config, log);
+    var server = try Server.init(std.heap.page_allocator, &config, log, null, limits);
     defer server.deinit();
     server.signal_owner.?.keepBlockedUntilExit();
     try server.run();
 }
 
 // Keep the bounded multi-worker frame out of the single-owner stack path.
-noinline fn runWorkers(config: *const Config, log: *Logger) !void {
-    var runtime: Runtime = .{};
+noinline fn runWorkers(config: *const Config, log: *Logger, limits: ?*const Table) !void {
+    var runtime: Runtime = .{ .limits = limits };
     try runtime.run(std.heap.page_allocator, config, log);
 }
 

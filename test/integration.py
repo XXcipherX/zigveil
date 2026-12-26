@@ -928,6 +928,62 @@ class Integration(unittest.TestCase):
                         self.assertRegex(event["message"], r"duration=[\d.]+s")
                 self.assertFalse(any(event.get("event") == "connection" for event in events))
 
+    def test_per_ip_stage_connection_and_address_lifetimes(self):
+        for ipv6 in (False, True):
+            listen = f"[::1]:{free_port(True)}" if ipv6 else f"127.0.0.1:{free_port()}"
+            with self.subTest(ipv6=ipv6), Origin() as origin, Daemon(
+                    origin.address, listen=listen, hello_timeout_ms=60000, fallback=origin.address,
+                    per_ip={"max_connections": 2, "max_handshakes": 1}) as proxy:
+                wire = hello()
+                with proxy.connect() as relay:
+                    proxy.wait_for(lambda: proxy.snapshot()["active"] == 1)
+                    with proxy.connect() as rejected:
+                        self.assert_closed(rejected)
+                    if not ipv6:
+                        with socket.create_connection(("127.0.0.1", proxy.port), timeout=5,
+                                                      source_address=("127.0.0.2", 0)) as other:
+                            other.sendall(wire)
+                            other.shutdown(socket.SHUT_WR)
+                            self.assertEqual(wire, all_bytes(other))
+                        proxy.wait_for(lambda: proxy.snapshot()["active"] == 1)
+                    relay.sendall(wire)
+                    self.assertEqual(wire, exact(relay, len(wire)))
+                    # The prefix has drained. Its slot still counts for max_connections.
+                    with proxy.connect() as second:
+                        second.sendall(wire)
+                        self.assertEqual(wire, exact(second, len(wire)))
+                        with proxy.connect() as rejected:
+                            self.assert_closed(rejected)
+                        counts = proxy.snapshot()
+                        self.assertEqual((2, 2, 0), (counts["active"], counts["rejected"], counts["fallback_routed"]))
+                    proxy.wait_for(lambda: proxy.snapshot()["active"] == 1)
+                    with proxy.connect() as replacement:
+                        replacement.sendall(wire)
+                        replacement.shutdown(socket.SHUT_WR)
+                        self.assertEqual(wire, all_bytes(replacement))
+                    relay.sendall(b"still live")
+                    self.assertEqual(b"still live", exact(relay, 10))
+                self.assert_clean_drain(proxy)
+                proxy.wait_for(lambda: all(f"{reason}=1" in proxy.logs() for reason in ("ip_connections", "ip_handshakes")))
+                self.assertNotIn("127.0.0.2", proxy.logs())
+
+    def test_per_ip_rate_survives_empty_close_and_refills(self):
+        with Origin() as origin, Daemon(origin.address, per_ip={"rate_per_second": 1, "burst": 1}) as proxy:
+            with proxy.paused():
+                with proxy.connect():
+                    pass
+                second = proxy.connect()
+            with second:
+                self.assert_closed(second)
+            proxy.wait_for(lambda: "ip_rate=1" in proxy.logs())
+            self.assertEqual(1, proxy.snapshot()["rejected"])
+            time.sleep(1.05)
+            with proxy.connect() as client:
+                client.sendall(hello())
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(hello(), all_bytes(client))
+            self.assert_clean_drain(proxy)
+
     def test_admission_warning_identifies_the_exhausted_pool(self):
         for capacity, cause in ((1, "connection_capacity"), (2, "handshake_capacity")):
             with self.subTest(cause=cause), Origin() as origin, Daemon(

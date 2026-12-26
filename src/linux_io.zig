@@ -261,7 +261,7 @@ const SockAddress = struct {
     }
 
     fn decode(self: *const SockAddress) ?Address {
-        if (self.len > @sizeOf(linux.sockaddr.storage)) return null;
+        if (self.len < @sizeOf(@TypeOf(self.storage.family)) or self.len > @sizeOf(linux.sockaddr.storage)) return null;
         switch (self.storage.family) {
             linux.AF.INET => {
                 if (self.len < @sizeOf(linux.sockaddr.in)) return null;
@@ -345,9 +345,30 @@ pub fn listen(endpoint: Address, reuse_port: bool) !i32 {
 
 pub const AcceptError = error{ WouldBlock, Interrupted, TransientConnectionError, ResourcePressure, FatalListenerError };
 
-pub fn accept(fd: i32) AcceptError!i32 {
+pub fn accept(fd: i32, peer: ?*?Address) AcceptError!i32 {
     // One attempt: EINTR and connection errors consume the server's accept budget.
-    return acceptResult(linux.accept4(fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC));
+    const flags = linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC;
+    const out = peer orelse return acceptResult(linux.accept4(fd, null, null, flags));
+    var address: SockAddress = .{ .storage = undefined, .len = @sizeOf(linux.sockaddr.storage) };
+    const client = try acceptResult(linux.accept4(fd, @ptrCast(&address.storage), &address.len, flags));
+    out.* = address.decode();
+    return client;
+}
+
+/// One private hash key per protected process, before any listener exists.
+pub fn admissionKey() ![16]u8 {
+    var key: [16]u8 = undefined;
+    var offset: usize = 0;
+    while (offset < key.len) {
+        const n = linux.getrandom(key[offset..].ptr, key.len - offset, 0);
+        switch (linux.errno(n)) {
+            .INTR => continue,
+            .SUCCESS => if (n == 0) return error.AdmissionKeyFailed,
+            else => return error.AdmissionKeyFailed,
+        }
+        offset += n;
+    }
+    return key;
 }
 
 fn acceptResult(rc: usize) AcceptError!i32 {

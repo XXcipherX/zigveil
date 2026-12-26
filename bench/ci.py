@@ -374,6 +374,7 @@ def trial(args, mode, count, variant, ring, repeat, capability, diagnostic=False
                           idle_timeout_ms=0, stats_interval_ms=0, log_level="none", log_format="json", reuse_port=proxy_count > 1)
             if workers > 1 or args.compare == "workers":
                 config["workers"] = workers
+            config.update(args.baseline_admission if variant == "baseline" else args.admission)
             config_path = directory / "config.json"
             config_path.write_text(json.dumps(config, indent=2) + "\n")
             for i in range(proxy_count):
@@ -696,6 +697,14 @@ def require_v3():
 
 def configure_comparison(args, options):
     args.compare = options.get("compare")
+    args.admission = {}
+    args.baseline_admission = {}
+    for prefix, settings in (("", args.admission), ("baseline_", args.baseline_admission)):
+        key = prefix + "per_ip"
+        if key in options:
+            if args.compare or (prefix and not args.baseline) or not isinstance(options[key], dict):
+                raise ValueError(f"{key} requires a settings object and an ordinary matching binary")
+            settings["per_ip"] = options[key]
     workers = options.get("workers", 1)
     if type(workers) is not int or workers not in (1, 2, 4):
         raise ValueError("workers must be 1, 2 or 4")
@@ -749,7 +758,7 @@ def main():
     args = parser.parse_args()
     options = json.loads(args.options)
     if set(options) - {"chunk_bytes", "inflight_bytes", "warmup", "warmup_bytes", "variants", "drain_timeout", "generator", "generator_workers", "origin", "origin_io", "baseline_ring", "baseline_processes", "cpu", "relay_splice", "baseline_splice",
-                       "workers", "compare"}:
+                       "workers", "compare", "per_ip", "baseline_per_ip"}:
         parser.error("unknown laboratory option")
     args.chunk_bytes, args.inflight_bytes = int(options.get("chunk_bytes", 65536)), int(options.get("inflight_bytes", 262144))
     args.warmup, args.drain_timeout = float(options.get("warmup", 1)), float(options.get("drain_timeout", 15))

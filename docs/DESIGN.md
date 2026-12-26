@@ -101,6 +101,7 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | `connection.zig` | Actual phase transitions, staged prefix, rings, EOF/FIN and deadlines |
 | `buffer.zig` | Fixed ring indices and readable/writable spans |
 | `pool.zig` | Single-owner freelist, token generations and stale-event checks |
+| `per_ip.zig` | Optional process-wide admission table and token accounting |
 | `linux_io.zig` | Socket/clock/address syscall boundary and diagnostics |
 | `relay_pipe.zig` | Owner-local pipe handles and callback-local borrowed debt |
 | `runtime.zig` | Multi-owner startup gate, signal coordination, snapshots, stop/join |
@@ -168,7 +169,7 @@ Backends and fallback accept numeric endpoints or an ASCII hostname plus an
 explicit nonzero decimal port. The listener and all destinations use the same
 digits-only port check before numeric parsing. URLs are rejected. A final
 hostname dot is allowed.
-The three config objects share a field parser over Zig's complete JSON scanner.
+All config objects share a field parser over Zig's complete JSON scanner.
 Enforce unsigned integer notation, named enum strings and string tokens for
 text fields. Resolve escaped keys before duplicate and unknown-field checks.
 All resource limits, route names and endpoint syntax are validated before DNS I/O.
@@ -223,6 +224,57 @@ directly before any later client bytes. It is not copied into a relay ring. The
 whole accumulated range is forwarded, including bytes coalesced after ClientHello.
 Reverse forwarding can proceed while the prefix is being flushed. Stage ownership
 ends only after that range drains or both fds close.
+
+### Per-IP accounting
+
+The design combines the current-connection and rate distinction in
+[HAProxy stick tables](https://www.haproxy.com/blog/introduction-to-haproxy-stick-tables),
+the bounded binary-address zone in [NGINX Stream](https://nginx.org/en/docs/stream/ngx_stream_limit_conn_module.html)
+and the process scope of [Envoy listener token buckets](https://www.envoyproxy.io/docs/envoy/latest/configuration/listeners/listener_filters/local_rate_limit_filter).
+[OpenSSH](https://man.openbsd.org/sshd_config#PerSourceMaxStartups) separately
+limits pre-authentication work. Here that scarce resource is a staging slot.
+[mtproto.zig](https://github.com/sleep3r/mtproto.zig/blob/main/src/proxy/subnet_rate_limit.zig)
+also bounds probes. Zigveil uses full addresses and preserves outstanding debt
+on collisions. Subnet grouping would pool unrelated users behind even more
+addresses. [Shared egress](https://github.com/sleep3r/mtproto.zig/blob/main/README.md)
+already makes exact-IP limits deployment-specific.
+
+`main` allocates one table before binding and frees it after all Server cleanup
+and joins, including partial startup. Only enabled protection requests an address
+from [accept4](https://man7.org/linux/man-pages/man2/accept.2.html). Validate
+the returned length and family, reject missing metadata, and convert the peer to
+16 network-order bytes with IPv4 mapped into IPv6. Ignore port and flow metadata.
+PROXY v2 queries remain separate. The default pays no table allocation, hash,
+entropy syscall, address copy from the kernel or locking.
+
+SipHash-2-4 with a fresh 128-bit getrandom key selects one bucket. Check the
+full key for equality. For process capacity C there are `ceil(C/8)` buckets,
+with a minimum of 128 when rate history is enabled. Each holds 32 entries.
+The table costs `bucket_count × @sizeOf(Bucket)` bytes plus a fixed handle
+and one u32 index per slot. `--check` prints the array size. Four positions per
+capacity slot on average leave room for hash imbalance. The minimum gives
+small servers 4096 places for recent peers. High address churn can still fill
+a bucket before the global capacity is reached.
+
+One process-private futex mutex per bucket serializes check and charge across
+workers. One owner skips locking. Search at most 32 entries, remembering an
+idle, fully refilled candidate while checking for later exact matches.
+Refuse on exhaustion. Evicting a live counter would lose its release target,
+and discarding unexpired debt would reopen a burst. There is no sweep, queue,
+timer, lock nesting, I/O or logging inside the critical section. Hot shared
+addresses can contend on their bucket. Release is O(1) by index. Only enabled
+concurrency dimensions pin entries. A rate-only decision never needs a release.
+
+Represent token debt in thousandths. Each admission adds 1000, each elapsed
+millisecond retires `rate_per_second` units down to zero. Clamp time to the
+bucket's previous maximum because workers can reach the lock out of timestamp
+order. Saturating refill handles long idle gaps. The burst bound keeps debt
+below 2^32 and limits refill time to 60 seconds. Refusals spend nothing.
+Socket setup failure rolls back both concurrency claims. Once admitted,
+`slot.staging` determines whether drop still owes both releases. A drained
+prefix releases only staging in reconcile. Fatal setup, stale events, deadline
+fallback, epoll pressure and shutdown use the same ownership boundaries.
+No relay pump reads admission state.
 
 ### Default backend selection
 
@@ -560,7 +612,7 @@ payload slice survives. No new successful recv/send/splice bookkeeping is needed
 SIGUSR1 bypasses the verbosity threshold because it is an explicit diagnostic.
 Text totals omit zero fields; JSON retains the complete existing counter schema.
 
-Messages are bounded to 640 bytes and output lines to 4096. Counter groups have
+Messages are bounded to 768 bytes and output lines to 4800. Counter groups have
 compile-time maximum-width bounds; JSON/text escaping prevents newlines and control
 bytes from forging events or terminal controls. The line bound covers six-byte JSON
 escapes for every message byte. Byte-unit arithmetic remains safe at maximum u64.

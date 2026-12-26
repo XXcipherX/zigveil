@@ -68,6 +68,11 @@ Read the relevant project guides before changing behavior:
     Separate request snapshots from final snapshots. Acquire publication before
     reading; never overwrite until the controller consumes the old generation.
     On worker failure stop peers; close the failed listener before teardown.
+20. Optional per_ip limits apply once per exact TCP peer across all workers.
+    Keep the fixed table alive through all joins. Serialize only admission and
+    release within a bucket. Never evict live claims or unpaid token debt.
+    Handshakes own staging through prefix drain. Return outstanding claims on
+    every setup failure and drop. No client addresses in logs or relay locks.
 
 ## Change discipline
 

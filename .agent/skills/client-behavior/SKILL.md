@@ -18,6 +18,12 @@ user captures or payloads without explicit scope and appropriate sanitization.
 
 ## Admission contract
 
+The optional `per_ip` controls use the TCP peer seen by accept4. All users
+behind the same CGNAT, VPN or forwarder share a budget. A staging claim lasts
+through prefix drain, even on fallback. A connection claim lasts through both
+FIN halves. An admission refusal closes before reading or selecting a backend.
+Do not treat IP, SNI or client-provided headers as an authenticated identity.
+
 TCP fragmentation is supported. ClientHello can span at most 64 TLS handshake
 records and 64 KiB of inspected wire input. Each record payload is 1..16384 bytes.
 Fields and hostnames may cross records. Trailing staged bytes survive routing.

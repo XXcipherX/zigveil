@@ -9,6 +9,12 @@
   "workers": 1,
   "max_connections": 1024,
   "max_handshakes": 64,
+  "per_ip": {
+    "max_handshakes": 0,
+    "max_connections": 0,
+    "rate_per_second": 0,
+    "burst": 0
+  },
   "relay_buffer_bytes": 65536,
   "hello_timeout_ms": 5000,
   "connect_timeout_ms": 5000,

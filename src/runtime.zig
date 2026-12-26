@@ -70,6 +70,7 @@ const Worker = struct {
 };
 
 pub const Runtime = struct {
+    limits: ?*const @import("per_ip.zig").Table = null,
     workers: [Config.max_workers]Worker = undefined,
     count: usize = 0,
     signals: ?Signals = null,
@@ -143,7 +144,7 @@ pub const Runtime = struct {
             worker.config.raw.value.stats_interval_ms = 0;
             worker.config.raw.value.reuse_port = true;
             worker.mailbox.desired_level.store(@backingInt(log.level), .monotonic);
-            worker.server = try Server.initWorker(allocator, &worker.config, &worker.log, &worker.mailbox);
+            worker.server = try Server.init(allocator, &worker.config, &worker.log, &worker.mailbox, self.limits);
             errdefer worker.server.deinit();
             if (faults.spawn_at) |fail| if (id == fail) return error.InjectedWorkerSpawnFailure;
             worker.thread = try std.Thread.spawn(.{}, Entry.run, .{worker});

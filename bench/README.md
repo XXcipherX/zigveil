@@ -88,6 +88,16 @@ gh workflow run benchmarks.yml -f architecture=amd64 -f duration=10 -f repeats=6
 | `cpu` | `baseline` | CPU profile for both comparison builds: `baseline`, `native`, or `x86_64_v3` on amd64 |
 | `relay_splice` | true | Production splice path; false provides a buffered control |
 | `baseline_splice` | baseline build default | Explicit splice build option for comparisons with a revision supporting it |
+| `per_ip`, `baseline_per_ip` | omitted | Independent daemon `per_ip` objects for the candidate (including metrics) and baseline in ordinary runs |
+
+To measure enabled admission against a revision without support, include
+`"per_ip":{"max_handshakes":48,"max_connections":1024,"rate_per_second":100000}`
+in `options` and omit `baseline_per_ip`. For a matched enabled comparison set both
+to the same object. Both omitted measures default behavior. Label asymmetric
+runs as code plus configuration comparisons. The generator shares one loopback
+address. Keep its burst and concurrency within the configured budget. Every
+rejection still fails the trial. Use churn for admission cost and established
+streams for relay cost. Each trial retains its effective config.
 
 For example, `-f 'options={"variants":["baseline","candidate"],"baseline_ring":16384}'`
 compares the requested candidate ring against a 16 KiB baseline. The summary

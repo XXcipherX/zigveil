@@ -86,6 +86,11 @@ diagnostic and reports failure even when automatic daemon logs are disabled.
 
 ## Native systemd deployment
 
+For any deployment, `per_ip` is optional and process-wide. Budget its separate
+`--check` table size in addition to buffers. Check the actual TCP source
+distribution, including NAT and upstream proxies, before setting concurrency
+or burst limits. Independent reuseport processes each enforce their own quotas.
+
 1. Prepare the Linux service host and dedicated `zigveil` user/group.
 2. Copy the binary to `/usr/local/bin/zigveil` and a validated operator config to
    `/etc/zigveil/config.json`. Replace documentation-only endpoint addresses.

@@ -8,6 +8,10 @@ For Zigveil 2.0.0, update any text log filters that expect a single INFO start
 line or silent startup at warn/error. The banner is emitted once per process.
 Existing JSON event consumers and configurations need no change.
 
+Omitted `per_ip` keeps all source limits off. Older binaries reject this new
+key, even with zero limits. Retain the old JSON for rollback. A restart resets
+token history. Check `--check` for the additional table reservation when enabled.
+
 1. Preserve the current binary, commit identity and configuration for rollback.
 2. Verify the new binary's CI, exact Zig 0.17.1 version and resource contract.
 3. Validate the new config with `--check`; test each backend using the real client

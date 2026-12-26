@@ -29,7 +29,7 @@ fn parseField(comptime T: type, allocator: std.mem.Allocator, source: *std.json.
     return std.json.innerParse(T, allocator, source, options);
 }
 
-// All three objects share the same strict field and default rules. Derive
+// All objects share the same strict field and default rules. Derive
 // them from their declarations so no second list of settings can drift.
 fn ConfigObject(comptime T: type) type {
     return struct {
@@ -78,6 +78,23 @@ pub const TcpKeepalive = struct {
     pub const jsonParse = ConfigObject(@This()).parse;
 };
 
+pub const PerIp = struct {
+    max_handshakes: u32 = 0,
+    max_connections: u32 = 0,
+    rate_per_second: u32 = 0,
+    burst: u32 = 0,
+
+    pub const jsonParse = ConfigObject(@This()).parse;
+
+    pub fn enabled(self: PerIp) bool {
+        return self.max_handshakes != 0 or self.max_connections != 0 or self.rate_per_second != 0;
+    }
+
+    pub fn capacity(self: PerIp) u32 {
+        return if (self.burst == 0) self.rate_per_second else self.burst;
+    }
+};
+
 pub const Raw = struct {
     listen: []const u8,
     routes: []const RawRoute,
@@ -86,6 +103,7 @@ pub const Raw = struct {
     fallback_proxy_protocol: u8 = 0,
     max_connections: u32 = 1024,
     max_handshakes: u32 = 64,
+    per_ip: PerIp = .{},
     relay_buffer_bytes: u32 = 65536,
     hello_timeout_ms: u32 = 5000,
     connect_timeout_ms: u32 = 5000,
@@ -125,6 +143,11 @@ pub const Config = struct {
         if (raw.max_connections == 0 or raw.max_connections > 65536) return error.MaxConnectionsOutOfRange;
         if (raw.max_handshakes == 0 or raw.max_handshakes > raw.max_connections) return error.MaxHandshakesOutOfRange;
         if (raw.max_connections < raw.workers or raw.max_handshakes < raw.workers) return error.WorkersExceedConnectionOrHandshakeCapacity;
+        const ip = raw.per_ip;
+        if (ip.max_connections > raw.max_connections) return error.PerIpConnectionsExceedCapacity;
+        if (ip.max_handshakes > raw.max_handshakes) return error.PerIpHandshakesExceedCapacity;
+        if (ip.rate_per_second > 1_000_000) return error.PerIpRateOutOfRange;
+        if (ip.burst > 1_000_000 or ip.burst > 60 * ip.rate_per_second) return error.PerIpBurstOutOfRange;
         const n = raw.relay_buffer_bytes;
         if (n < 4096 or n > 65536 or n & (n - 1) != 0) return error.RelayBufferMustBePowerOfTwoBetween4And64KiB;
         if (raw.hello_timeout_ms < 250 or raw.hello_timeout_ms > 60000) return error.HelloTimeoutMustBe250To60000Ms;
@@ -239,6 +262,18 @@ test "exact canonical routes, missing and unknown names, fallback" {
     try std.testing.expect(config.fallback != null);
     try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
     try std.testing.expectEqual(@as(u8, 1), config.raw.value.workers);
+    try std.testing.expect(!config.raw.value.per_ip.enabled());
+}
+
+test "per-IP limits use process totals, zero disables, rate defaults to one second of burst" {
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:8443","routes":[],"fallback":"127.0.0.1:9443","workers":4,
+        \\ "per_ip":{"max_connections":1024,"max_handshakes":64,"rate_per_second":1000000}}
+    );
+    defer config.deinit(std.testing.allocator);
+    const ip = config.raw.value.per_ip;
+    try std.testing.expect(ip.enabled());
+    try std.testing.expectEqual(@as(u32, 1_000_000), ip.capacity());
 }
 
 test "configuration rejects JSON coercions and duplicate keys before DNS" {
@@ -254,6 +289,18 @@ test "configuration rejects JSON coercions and duplicate keys before DNS" {
         "\"log_format\":1",
         "\"log_format\":\"0\"",
         "\"reuse_port\":\"false\"",
+        "\"per_ip\":null",
+        "\"per_ip\":{\"max_connections\":1025}",
+        "\"per_ip\":{\"max_handshakes\":65}",
+        "\"per_ip\":{\"rate_per_second\":1000001}",
+        "\"per_ip\":{\"burst\":1}",
+        "\"per_ip\":{\"rate_per_second\":1,\"burst\":61}",
+        "\"per_ip\":{\"rate_per_second\":1000000,\"burst\":1000001}",
+        "\"per_ip\":{\"max_connections\":1.0}",
+        "\"per_ip\":{\"rate_per_second\":\"4\"}",
+        "\"per_ip\":{\"max_handshakes\":-1}",
+        "\"per_ip\":{\"typo\":1}",
+        "\"per_ip\":{\"burst\":0,\"burst\":0}",
         "\"workers\":1,\"\\u0077orkers\":2",
         "\"tcp_keepalive\":{\"idle_seconds\":10,\"interval_seconds\":\"1\",\"probes\":2}",
         "\"tcp_keepalive\":{\"idle_seconds\":10,\"interval_seconds\":1,\"probes\":2e0}",

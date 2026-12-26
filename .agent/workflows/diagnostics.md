@@ -60,11 +60,18 @@ restart. The selected IPv4 (otherwise IPv6) still undergoes self-target checks.
 | `routed` / `fallback_routed` | All selected endpoints / fallback subset; selection precedes connect |
 | `invalid_client_hello` | Framing/name/inspection failure or partial EOF, including successfully forwarded fallback input |
 | `connect_failures` | Selected target IP, routing/firewall and backend listener |
-| `rejected` | Connection/staging capacity, socket setup, epoll watch pressure or unsupported PROXY socket metadata |
+| `rejected` | Per-IP or local capacity, socket setup, epoll watch pressure or unsupported peer/PROXY metadata |
 | `accept_errors` | Pending connection errors or fd/memory pressure; only resource pressure backs off |
 | `timeouts` | Absolute hello/connect/prefix or established idle deadline |
 | `io_errors` | Aggregate fatal socket outcomes; inspect side/operation and cause below |
 | forwarded bytes | Successful original-stream sends including the hello; generated PROXY header is excluded |
+
+Grouped warnings distinguish `ip_handshakes` (staging through prefix drain),
+`ip_connections` (including half-closes), `ip_rate` (burst exhausted) and
+`ip_table_full` (no reusable record in the selected bucket). A full bucket can
+reflect churn across many addresses. Check NAT fan-in and the configured burst
+before raising limits. `connection_capacity` and `handshake_capacity` remain
+local pool shortages. `metadata_failed` in phase accept means missing peer data.
 
 Partial hello expiry can select fallback and still increments timeouts; empty
 expiry closes. Classifier counters are observations, not necessarily drops. Debug

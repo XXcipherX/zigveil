@@ -100,6 +100,13 @@ DNS, actual IPv4/IPv6 getsockopt values, preserved inherited settings, outbound
 and admitted socket paths, typed setup failure/fd cleanup and bulk/FIN with opt-ins.
 Do not wait for real keepalive expiry or add per-relay option calls.
 
+Per-IP changes need deterministic refill and collision tests, out-of-order
+worker timestamps, concurrent same-key reservations, setup rollback, pressure
+and stop cleanup. Run the IPv4/IPv6 tests in `test/integration.py` and reuseport
+bursts in `test/workers.py` including TSan. For enabled revision measurements,
+set `per_ip` and `baseline_per_ip` only on supported binaries. Keep ordinary
+fast builds, exercise churn and treat any refusal as a failed performance trial.
+
 5. Review the full diff for unchecked arithmetic, stale slices, prefix offsets,
    backpressure masks, FIN ordering, fd/token reuse, deadline progress and teardown.
 

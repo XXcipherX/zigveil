@@ -11,10 +11,12 @@ const metrics = @import("metrics.zig");
 const relay_pipe = @import("relay_pipe.zig");
 const Signals = @import("signals.zig").Signals;
 const workers = @import("worker_control.zig");
+const Table = @import("per_ip.zig").Table;
 const WatchFailure = struct { side: @import("io_result.zig").Side, errno: linux.E };
 const Slot = struct {
     conn: Connection = undefined,
     staging: ?u32 = null,
+    ip_index: u32 = undefined,
     registered: [2]bool = .{ false, false },
     masks: [2]u32 = .{ 0, 0 },
     timer_state: ?@import("connection.zig").State = null,
@@ -36,6 +38,7 @@ pub const Server = struct {
     signals: i32,
     signal_owner: ?Signals,
     worker_control: ?*workers.Control = null,
+    limits: ?*const Table,
     counts: Counters = .{},
     io: net.Io = .{},
     listener_registered: bool = true,
@@ -44,16 +47,9 @@ pub const Server = struct {
     now_ms: u64 = 0,
     worker_heartbeat_ms: u64 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger) !Server {
-        return initImpl(allocator, config, log, null);
-    }
-
-    pub fn initWorker(allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger, mailbox: *workers.Control) !Server {
-        return initImpl(allocator, config, log, mailbox);
-    }
-
-    fn initImpl(allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger, mailbox: ?*workers.Control) !Server {
+    pub fn init(allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger, mailbox: ?*workers.Control, limits: ?*const Table) !Server {
         const raw = config.raw.value;
+        std.debug.assert(raw.per_ip.enabled() == (limits != null));
         if (mailbox == null) try net.checkFdLimit(raw.max_connections);
         const slots = try allocator.alloc(Slot, raw.max_connections);
         errdefer allocator.free(slots);
@@ -95,6 +91,7 @@ pub const Server = struct {
             .signals = signals,
             .signal_owner = signal_owner,
             .worker_control = mailbox,
+            .limits = limits,
             .io = io,
         };
     }
@@ -271,10 +268,18 @@ pub const Server = struct {
         }
     }
 
+    fn reject(self: *Server, fd: i32, reason: logging.Warning, errno: ?linux.E) void {
+        self.counts.rejected +%= 1;
+        self.log.warning(reason, .{ .phase = .accept, .side = if (errno != null) .client else null, .errno = errno });
+        self.io.metrics.add("close", 1);
+        net.close(fd);
+    }
+
     fn admit(self: *Server) !void {
         for (0..64) |_| {
             self.io.metrics.add("accept4", 1);
-            const fd = net.accept(self.listener) catch |err| {
+            var peer: ?@import("config.zig").Address = undefined;
+            const fd = net.accept(self.listener, if (self.limits != null) &peer else null) catch |err| {
                 if (err == error.WouldBlock) return;
                 if (err == error.Interrupted) continue;
                 self.counts.accept_errors +%= 1;
@@ -285,10 +290,7 @@ pub const Server = struct {
             };
             self.counts.accepted +%= 1;
             if (self.pool.free == null or self.stages.free == null) {
-                self.counts.rejected +%= 1;
-                self.log.warning(if (self.pool.free == null) .connection_capacity else .handshake_capacity, .{ .phase = .accept });
-                self.io.metrics.add("close", 1);
-                net.close(fd);
+                self.reject(fd, if (self.pool.free == null) .connection_capacity else .handshake_capacity, null);
                 continue;
             }
             const now = self.refreshTime() catch |err| {
@@ -296,13 +298,25 @@ pub const Server = struct {
                 net.close(fd);
                 return err;
             };
+            var ip_index: u32 = undefined;
+            if (self.limits) |table| {
+                const address = peer orelse {
+                    self.reject(fd, .metadata_failed, null);
+                    continue;
+                };
+                switch (table.admit(address, now)) {
+                    .admitted => |index| ip_index = index,
+                    .rejected => |reason| {
+                        self.reject(fd, reason, null);
+                        continue;
+                    },
+                }
+            }
             switch (self.io.configureSocket(fd)) {
                 .ok => {},
                 .err => |err| {
-                    self.counts.rejected +%= 1;
-                    self.log.warning(.socket_setup, .{ .phase = .accept, .side = .client, .errno = err });
-                    self.io.metrics.add("close", 1);
-                    net.close(fd);
+                    if (self.limits) |table| table.release(ip_index, .both);
+                    self.reject(fd, .socket_setup, err);
                     continue;
                 },
             }
@@ -314,6 +328,7 @@ pub const Server = struct {
             self.slots[index] = .{
                 .conn = Connection.init(fd, self.stage_slab[@as(usize, staging) * stage_bytes ..][0..stage_bytes], self.relay_slab[start..][0..bytes], self.relay_slab[start + bytes ..][0..bytes], now),
                 .staging = staging,
+                .ip_index = ip_index,
             };
             self.counts.active += 1;
             // Start immediately; already-arrived hello bytes need no extra turn.
@@ -335,6 +350,7 @@ pub const Server = struct {
         }
         if (slot.conn.stage == null) if (slot.staging) |staging| {
             self.stages.release(staging);
+            if (self.limits) |table| table.release(slot.ip_index, .staging);
             slot.staging = null;
         };
         const prefix = slot.conn.stage != null;
@@ -431,6 +447,7 @@ pub const Server = struct {
         net.close(slot.conn.backend);
         self.io.metrics.add("close", @as(u64, 1) + @intFromBool(slot.conn.backend >= 0));
         if (slot.staging) |staging| self.stages.release(staging);
+        if (self.limits) |table| table.release(slot.ip_index, if (slot.staging != null) .both else .connection);
         self.pool.release(index);
         self.counts.active -= 1;
         self.counts.closed +%= 1;
@@ -490,12 +507,15 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
         \\ "max_connections":2,"max_handshakes":2,"relay_buffer_bytes":4096,"stats_interval_ms":0,
+        \\ "per_ip":{"max_connections":2,"max_handshakes":2},
         \\ "tcp_keepalive":{"idle_seconds":180,"interval_seconds":15,"probes":5},"tcp_user_timeout_ms":120000}
     );
     defer config.deinit(std.testing.allocator);
     config.listen.ip4.port = 0;
     var log: logging.Logger = .{ .level = .warn };
-    var server = try Server.init(std.testing.allocator, &config, &log);
+    const table = (try Table.init(std.testing.allocator, config.raw.value)).?;
+    defer table.deinit(std.testing.allocator);
+    var server = try Server.init(std.testing.allocator, &config, &log, null, &table);
     defer server.deinit();
     var bound: linux.sockaddr.in = undefined;
     var length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
@@ -557,6 +577,10 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     var byte: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), clients.recv(second.fd, &byte).ok);
     if (metrics.enabled) try std.testing.expectEqual(@as(u64, 1), server.io.metrics.get("close"));
+    // Both reservations from the failed setup must already be available.
+    const claim = table.admit(endpoint, server.now_ms).admitted;
+    try std.testing.expectEqual(logging.Warning.ip_connections, table.admit(endpoint, server.now_ms).rejected);
+    table.release(claim, .both);
 }
 
 test "epoll watch exhaustion drops only the affected slot and retries listener registration" {
@@ -568,12 +592,15 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
     };
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[],"fallback":"127.0.0.1:9444",
+        \\ "per_ip":{"max_connections":2,"max_handshakes":2},
         \\ "max_connections":2,"max_handshakes":2,"relay_buffer_bytes":4096}
     );
     defer config.deinit(std.testing.allocator);
     config.listen.ip4.port = 0;
     var log: logging.Logger = .{ .level = .warn };
-    var server = try Server.init(std.testing.allocator, &config, &log);
+    const table = (try Table.init(std.testing.allocator, config.raw.value)).?;
+    defer table.deinit(std.testing.allocator);
+    var server = try Server.init(std.testing.allocator, &config, &log, null, &table);
     defer server.deinit();
     var bound: linux.sockaddr.in = undefined;
     var length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
@@ -612,6 +639,7 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
     try std.testing.expect(server.pool.resolve(stale) == null);
     try std.testing.expectEqual(indices[0], server.pool.resolve(survivor).?);
     try std.testing.expectEqual(staging, server.stages.free);
+    table.release(table.admit(endpoint, 10).admitted, .both);
     try std.testing.expectEqual(@as(usize, 1), server.timers.len);
     for ([_]i32{ client, pair[0] }) |fd| try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
     try std.testing.expect(!server.listener_registered);
@@ -629,6 +657,7 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
 test "stop signals close the listener once and release every connection phase" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"127.0.0.1:9443","routes":[{"sni":"example.com","backend":"127.0.0.1:9444"}],
+        \\ "per_ip":{"max_connections":4,"max_handshakes":4},
         \\ "max_connections":4,"max_handshakes":4,"stats_interval_ms":0}
     );
     defer config.deinit(std.testing.allocator);
@@ -638,7 +667,9 @@ test "stop signals close the listener once and release every connection phase" {
     const ring_bytes: usize = @max(4096, std.heap.pageSize());
     config.raw.value.relay_buffer_bytes = @intCast(ring_bytes);
     var log: logging.Logger = .{ .level = .none };
-    var server = try Server.init(std.testing.allocator, &config, &log);
+    const table = (try Table.init(std.testing.allocator, config.raw.value)).?;
+    defer table.deinit(std.testing.allocator);
+    var server = try Server.init(std.testing.allocator, &config, &log, null, &table);
     var live = true;
     defer if (live) server.deinit();
     const server_fds = [_]i32{ server.listener, server.signals, server.epoll };
@@ -661,6 +692,7 @@ test "stop signals close the listener once and release every connection phase" {
         slot.* = .{
             .conn = Connection.init(pair[0], server.stage_slab[at * 65536 ..][0..65536], rings[0..ring_bytes], rings[ring_bytes..], 0),
             .staging = staging,
+            .ip_index = table.admit(config.listen, 0).admitted,
         };
         server.counts.accepted += 1;
         server.counts.active += 1;
@@ -740,6 +772,9 @@ test "stop signals close the listener once and release every connection phase" {
         if (backend >= 0) try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(backend, linux.F.GETFD, 0)));
     }
     for (server.stages.entries) |entry| try std.testing.expect(!entry.used);
+    var claims: [4]u32 = undefined;
+    for (&claims) |*claim| claim.* = table.admit(config.listen, 1).admitted;
+    for (claims) |claim| table.release(claim, .both);
     for (pipe_fds) |fd| if (fd >= 0) try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
     if (metrics.enabled) try std.testing.expectEqual(@as(u64, 8), server.io.metrics.get("close"));
     server.deinit();

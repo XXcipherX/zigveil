@@ -32,6 +32,17 @@ def counter_boundaries(cpu_values, times):
 
 
 class Laboratory(unittest.TestCase):
+    def test_revision_admission_settings_are_independent(self):
+        args = SimpleNamespace(topology_processes=1, baseline="old", binaries={"baseline": "old", "candidate": "new"})
+        settings = {"max_handshakes": 48, "max_connections": 1024, "rate_per_second": 100000}
+        ci.configure_comparison(args, {"per_ip": settings})
+        self.assertEqual({"per_ip": settings}, args.admission)
+        self.assertEqual({}, args.baseline_admission)
+        ci.configure_comparison(args, {"per_ip": settings, "baseline_per_ip": settings})
+        self.assertEqual(args.admission, args.baseline_admission)
+        with self.assertRaises(ValueError):
+            ci.configure_comparison(args, {"compare": "amd64-v3", "per_ip": settings})
+
     def test_cpu_includes_controller_and_workers_or_falls_back_as_a_group(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "123"
@@ -385,11 +396,15 @@ class Laboratory(unittest.TestCase):
             result = subprocess.run([sys.executable, str(Path(ci.__file__)), "--binary", NORMAL, "--baseline", NORMAL,
                                      "--native-binary", NATIVE, "--duration", "1", "--repeats", "1",
                                      "--workloads", "bulk:10", "--profiling", "basic",
-                                     "--options", '{"variants":["baseline","candidate"],"warmup":0.05}',
+                                     "--options", '{"variants":["baseline","candidate"],"warmup":0.05,'
+                                                  '"per_ip":{"max_handshakes":48,"max_connections":1024,"rate_per_second":100000}}',
                                      "--output", directory], capture_output=True, text=True, timeout=30)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             records = [json.loads(p.read_text()) for p in Path(directory).glob("*/record.json")]
             self.assertEqual({"baseline", "candidate"}, {r["variant"] for r in records})
+            for path in Path(directory).glob("*/config.json"):
+                variant = json.loads(path.with_name("record.json").read_text())["variant"]
+                self.assertEqual(variant == "candidate", "per_ip" in json.loads(path.read_text()))
             for record in records:
                 self.assertTrue(record["passed"], record)
                 self.assertNotIn("dataplane", record)
