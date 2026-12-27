@@ -129,3 +129,5 @@ Check the controller's startup worker count after restart. Request SIGUSR1
 and match `worker_stats` with `pool_stats` for each owner. Verify the local
 limits sum to the configured process totals. Size log transport for up to one
 additional `route_stats` record per used destination on each explicit request.
+Confirm one process-wide socket summary per request, including at warn or
+none. Keep log filters compatible with [the socket records](../../README.md#reading-a-sigusr1-snapshot).

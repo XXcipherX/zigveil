@@ -146,6 +146,7 @@ def smoke(image, expected_revision, expected_target, expected_mode):
                     time.sleep(.1)
                 assert history.count("pool_stats worker=") == 2, history
                 assert "route_stats route=example.com selected=1 active=1" in history, history
+                assert history.count("socket summary io_errors=0 resets_and_pipes=0 remaining=0") == 1, history
                 client.sendall(b"still live")
                 assert exact(client, 10) == b"still live"
             # docker top uses host tools; the scratch image still has no shell

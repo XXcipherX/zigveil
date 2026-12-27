@@ -84,6 +84,10 @@ rate windows, idle suppression with active connections, fixed failure batches an
 their last-event context, bounded escaping/units and unchanged JSON counters.
 Cover hello/idle versus connect/prefix severity and one DEBUG close with lifetime,
 config-owned route and exact errno through actual sockets and artificial I/O.
+Check the socket split with both real RST directions, artificial EPIPE on
+both destinations, zero writes, mixed owners and wrapping totals. Reconcile
+each disconnect cause to `stats` and all six other causes to `remaining`.
+Keep rejecting benchmark trials with any `io_errors`.
 Keep daemon readiness independent of log verbosity. Cover one text banner at
 error/warn/info/debug, silence at none, no replay on level change and unchanged
 JSON startup filtering in both worker modes. Cover disabled, rate-only and

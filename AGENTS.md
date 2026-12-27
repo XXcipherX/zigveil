@@ -34,6 +34,9 @@ Read the relevant project guides before changing behavior:
 10. Keep docs/config/test expectations aligned with implemented behavior.
 11. Preserve exact Linux errno by value. Count fatal I/O once, with one actual
     socket side/operation and one cause; keep accept/connect/deadline errors separate.
+    Keep ECONNRESET and EPIPE in `io_errors`. On SIGUSR1 split these two causes
+    by observed socket side. Derive client counts and `remaining` from the same
+    generation as the backend subset. Keep benchmark checks on full `io_errors`.
 12. Filter logs before formatting. Text INFO shows cumulative traffic and rates over
     actual monotonic elapsed time; DEBUG emits one close record with lifetime and
     configured route. No payloads or client IPs. Preserve grouped warning rate limits,

@@ -210,8 +210,7 @@ pub const Runtime = struct {
                         for (self.workers[0..self.count], 0..) |*worker, i| {
                             owners[i] = .{ .active = worker.mailbox.value.counts.active, .details = &worker.mailbox.details };
                         }
-                        observations.snapshot(self.log, self.config, owners[0..self.count]);
-                        self.log.snapshot(&self.aggregate.counts);
+                        observations.snapshot(self.log, self.config, &self.aggregate.counts, owners[0..self.count]);
                         if (metrics.enabled) {
                             var storage: [metrics.capacity]u8 = undefined;
                             self.log.sink.write(self.log.sink.context, self.aggregate.diagnostic.snapshot(&storage));

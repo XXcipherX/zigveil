@@ -439,6 +439,7 @@ pub const Server = struct {
             self.log.warning(.epoll_pressure, context);
         }
         if (slot.conn.io_failure) |detail| {
+            self.details.recordIoFailure(detail);
             context.side = detail.side;
             context.operation = detail.operation;
             switch (detail.failure) {
@@ -501,8 +502,7 @@ pub const Server = struct {
                 else => return error.SignalReadFailed,
             }
             if (info.signo == @backingInt(linux.SIG.USR1)) {
-                observations.snapshot(self.log, self.config, &.{.{ .active = self.counts.active, .details = &self.details }});
-                self.log.snapshot(&self.counts);
+                observations.snapshot(self.log, self.config, &self.counts, &.{.{ .active = self.counts.active, .details = &self.details }});
                 if (metrics.enabled) {
                     var storage: [metrics.capacity]u8 = undefined;
                     net.printBytes(self.io.metrics.snapshot(&storage));

@@ -125,8 +125,19 @@ For `io_errors`, use the [README counter tables](../../README.md#clienthello-and
 `client_*` / `backend_*` name the actual socket: a forward send is a backend write,
 not a client write. `*_socket_errors` is a failed SO_ERROR probe, its pending errno,
 or a failed client peer/local endpoint query for PROXY v2; it is not proof that
-recv/send failed. Each event increments one
-operation and one cause, so sum each dimension separately against `io_errors`.
+recv/send failed. Each event increments one operation and one cause, so
+sum each dimension separately against `io_errors`.
+
+Start with `socket summary` (`socket_summary` in JSON). The sum of
+`resets_and_pipes` and `remaining` equals `io_errors`. Read both disconnect
+rows to locate ECONNRESET and EPIPE. Text omits the pair when all four
+values are zero. JSON always includes `client_disconnects` and
+`backend_disconnects` on SIGUSR1. `remaining causes` groups nonzero
+`not_connected`, `connection_aborts`, `socket_timeouts`, `network_errors`,
+`other_io_errors` and `zero_writes`. The client and backend operation rows
+still cover every fatal I/O event. Compare deltas from the same process
+with workload outcomes before attributing disconnects to an endpoint.
+
 `last_other_io_errno` records only the most recent unclassified numeric errno and
 must not be summed. `socket_timeouts` (ETIMEDOUT) differ from proxy deadlines.
 Explicit tcp_keepalive and tcp_user_timeout_ms apply to both socket sides; inspect

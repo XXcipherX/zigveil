@@ -3,6 +3,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const counters_mod = @import("counters.zig");
 const Counters = counters_mod.Counters;
+const observations = @import("observability.zig");
 const outcome = @import("io_result.zig");
 
 pub const Level = enum(u8) { none, @"error", warn, info, debug };
@@ -105,7 +106,7 @@ pub const Closed = struct {
     context: Context,
     zero_write: bool = false,
     hello_timeout: bool = false,
-    setup: @import("observability.zig").Setup,
+    setup: observations.Setup,
 };
 
 /// The sink seam captures the production logger in unit tests. Serving uses stderr.
@@ -274,25 +275,42 @@ pub const Logger = struct {
     }
 
     /// Explicit diagnostics bypass verbosity, including none; totals stay intact.
-    pub fn snapshot(self: *const Logger, counts: *const Counters) void {
-        if (self.format == .json) return self.jsonSnapshot(counts);
-        self.forceMessage(.info, "stats", "totals active={d} accepted={d} routed={d} closed={d}", .{
-            counts.active, counts.accepted, counts.routed, counts.closed,
-        });
-        self.forceMessage(.info, "stats", "traffic | total: up={f} down={f}", .{
-            Bytes{ .value = counts.bytes_client_to_backend, .two_decimals = true }, Bytes{ .value = counts.bytes_backend_to_client, .two_decimals = true },
-        });
-        const Group = struct { title: []const u8, fields: []const []const u8 };
-        inline for ([_]Group{
-            .{ .title = "routing", .fields = &.{ "fallback_routed", "unknown_sni", "missing_sni", "invalid_client_hello" } },
-            .{ .title = "failures", .fields = &.{ "connect_failures", "timeouts", "rejected", "accept_errors" } },
-            .{ .title = "socket causes", .fields = &.{ "io_errors", "connection_resets", "broken_pipes", "not_connected", "connection_aborts", "socket_timeouts", "network_errors", "other_io_errors", "zero_writes" } },
-            .{ .title = "client socket", .fields = &.{ "client_read_errors", "client_write_errors", "client_shutdown_errors", "client_socket_errors" } },
-            .{ .title = "backend socket", .fields = &.{ "backend_read_errors", "backend_write_errors", "backend_shutdown_errors", "backend_socket_errors" } },
-            .{ .title = "last errno", .fields = &.{"last_other_io_errno"} },
-        }) |fields| {
-            if (group(fields.title, counts.*, fields.fields)) |body| self.emit(.info, "stats", body.slice());
+    pub fn snapshot(self: *const Logger, counts: *const Counters, backend: observations.Disconnects) void {
+        if (self.format == .text) {
+            self.forceMessage(.info, "stats", "totals active={d} accepted={d} routed={d} closed={d}", .{
+                counts.active, counts.accepted, counts.routed, counts.closed,
+            });
+            self.forceMessage(.info, "stats", "traffic | total: up={f} down={f}", .{
+                Bytes{ .value = counts.bytes_client_to_backend, .two_decimals = true }, Bytes{ .value = counts.bytes_backend_to_client, .two_decimals = true },
+            });
+            self.textGroup("routing", counts, &.{ "fallback_routed", "unknown_sni", "missing_sni", "invalid_client_hello" });
+            self.textGroup("failures", counts, &.{ "connect_failures", "timeouts", "rejected", "accept_errors" });
         }
+
+        // All operands belong to the same snapshot and wrap like the raw counters.
+        const resets_and_pipes = counts.connection_resets +% counts.broken_pipes;
+        const client: observations.Disconnects = .{
+            .connection_resets = counts.connection_resets -% backend.connection_resets,
+            .broken_pipes = counts.broken_pipes -% backend.broken_pipes,
+        };
+        self.namedDetail("socket_summary", "socket summary", .{
+            .io_errors = counts.io_errors,
+            .resets_and_pipes = resets_and_pipes,
+            .remaining = counts.io_errors -% resets_and_pipes,
+        });
+        if (self.format == .json or client.any() or backend.any()) {
+            self.namedDetail("client_disconnects", "client disconnects", client);
+            self.namedDetail("backend_disconnects", "backend disconnects", backend);
+        }
+        if (self.format == .json) return self.jsonSnapshot(counts);
+        self.textGroup("remaining causes", counts, &.{ "not_connected", "connection_aborts", "socket_timeouts", "network_errors", "other_io_errors", "zero_writes" });
+        self.textGroup("client socket", counts, &.{ "client_read_errors", "client_write_errors", "client_shutdown_errors", "client_socket_errors" });
+        self.textGroup("backend socket", counts, &.{ "backend_read_errors", "backend_write_errors", "backend_shutdown_errors", "backend_socket_errors" });
+        self.textGroup("last errno", counts, &.{"last_other_io_errno"});
+    }
+
+    fn textGroup(self: *const Logger, comptime title: []const u8, counts: *const Counters, comptime fields: []const []const u8) void {
+        if (group(title, counts.*, fields)) |body| self.emit(.info, "stats", body.slice());
     }
 
     fn jsonSnapshot(self: *const Logger, counts: *const Counters) void {
@@ -303,9 +321,15 @@ pub const Logger = struct {
     /// Additional SIGUSR1 records share one field list in text and JSON.
     /// Strings are fixed labels or canonical configured DNS names.
     pub fn snapshotDetail(self: *const Logger, comptime event: []const u8, fields: anytype) void {
+        self.namedDetail(event, event, fields);
+    }
+
+    fn namedDetail(self: *const Logger, comptime event: []const u8, comptime title: []const u8, fields: anytype) void {
         const info = @typeInfo(@TypeOf(fields)).@"struct";
         comptime {
-            var bound = event.len + 16;
+            // Widen the comptime result of @max before adding the JSON overhead.
+            var bound: usize = @max(event.len, title.len);
+            bound += 16;
             for (info.field_names, info.field_types) |key, T| {
                 if (T != []const u8 and T != u64 and T != u32 and T != usize)
                     @compileError("Update the snapshot width bound for this field type");
@@ -330,7 +354,7 @@ pub const Logger = struct {
             self.sink.write(self.sink.context, writer.buffered());
         } else {
             var body: Message = .{};
-            body.append(event, .{});
+            body.append(title, .{});
             inline for (info.field_names, info.field_types) |key, T| {
                 const fmt = if (T == []const u8) "{s}" else "{d}";
                 body.append(" " ++ key ++ "=" ++ fmt, .{@field(fields, key)});
@@ -568,6 +592,71 @@ test "explicit details fit maximum numeric and route widths at none" {
     try std.testing.expectEqualStrings("18446744073709551615", parsed.value.object.get("active").?.number_string);
 }
 
+test "socket details combine workers by errno and keep operation totals independent" {
+    const Config = @import("config.zig").Config;
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:8443","routes":[],"fallback":"127.0.0.1:9443","workers":2,"max_connections":32,"max_handshakes":16}
+    );
+    defer config.deinit(std.testing.allocator);
+    const admission = @import("admission.zig").Admission.init(16, 8, false);
+    var rows = [_]observations.RouteStats{ .{}, .{} };
+    const first: observations.Details = .{
+        .admission = admission,
+        .routes = rows[0..1],
+        .backend_disconnects = .{ .connection_resets = 1, .broken_pipes = 3 },
+    };
+    const second: observations.Details = .{
+        .admission = admission,
+        .routes = rows[1..],
+        .backend_disconnects = .{ .connection_resets = 2, .broken_pipes = 1 },
+    };
+    const counts: Counters = .{
+        .io_errors = 17,
+        .connection_resets = 5,
+        .broken_pipes = 9,
+        .network_errors = 2,
+        .zero_writes = 1,
+        .client_socket_errors = 2,
+        .client_write_errors = 5,
+        .backend_socket_errors = 3,
+        .backend_write_errors = 5,
+        .backend_read_errors = 2,
+    };
+    var capture: Capture = .{};
+    const logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
+    observations.snapshot(&logger, &config, &counts, &.{
+        .{ .active = 0, .details = &first },
+        .{ .active = 0, .details = &second },
+    });
+    const text = capture.slice();
+    try std.testing.expect(std.mem.find(u8, text, "socket summary io_errors=17 resets_and_pipes=14 remaining=3\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "client disconnects connection_resets=2 broken_pipes=5\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "backend disconnects connection_resets=3 broken_pipes=4\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "remaining causes network_errors=2 zero_writes=1\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "client socket client_write_errors=5 client_socket_errors=2\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "backend socket backend_read_errors=2 backend_write_errors=5 backend_socket_errors=3\n") != null);
+}
+
+test "disconnects alone show the empty side and preserve raw JSON across counter wrap" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
+    const counts: Counters = .{ .io_errors = 75, .connection_resets = 6, .broken_pipes = 69, .client_socket_errors = 70, .client_write_errors = 5 };
+    logger.snapshot(&counts, .{});
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "socket summary io_errors=75 resets_and_pipes=75 remaining=0\n") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "client disconnects connection_resets=6 broken_pipes=69\n") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "backend disconnects connection_resets=0 broken_pipes=0\n") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "remaining causes") == null);
+
+    capture.len = 0;
+    logger.format = .json;
+    const wrapped: Counters = .{ .io_errors = 0, .connection_resets = 0, .broken_pipes = 1, .network_errors = std.math.maxInt(u64) };
+    logger.snapshot(&wrapped, .{ .connection_resets = 1 });
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "\"remaining\":18446744073709551615") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "\"client_disconnects\",\"connection_resets\":18446744073709551615,\"broken_pipes\":1") != null);
+    var buffer: [counters_mod.snapshot_capacity]u8 = undefined;
+    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), wrapped.snapshot(&buffer)));
+}
+
 test "worker identity is escaped bounded metadata in text and JSON" {
     var capture: Capture = .{};
     var logger: Logger = .{ .worker_id = 15, .sink = .{ .context = &capture, .write = Capture.write } };
@@ -590,8 +679,8 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     logger.periodic(1, &counts);
     try std.testing.expectEqual(@as(usize, 0), capture.len);
     counts.connect_failures = 7;
-    counts.connection_resets = 66;
-    counts.broken_pipes = 6;
+    for (0..66) |_| counts.recordIo(.client, .socket_error, .{ .errno = .CONNRESET });
+    for (0..6) |_| counts.recordIo(.client, .write, .{ .errno = .PIPE });
     for (0..7) |_| logger.warning(.connect_failures, .{ .phase = .connect, .errno = .CONNREFUSED });
     logger.ioFailure(.{ .phase = .relay, .errno = .CONNRESET }, .{ .errno = .CONNRESET });
     logger.ioFailure(.{ .phase = .relay, .errno = .PIPE }, .{ .errno = .PIPE });
@@ -605,8 +694,7 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     try std.testing.expectEqual(once, capture.len);
     logger.level = .@"error";
     counts.connect_failures += 1;
-    counts.other_io_errors = 1;
-    counts.last_other_io_errno = 4090;
+    counts.recordIo(.client, .read, .{ .errno = @fromBackingInt(4090) });
     logger.warning(.connect_failures, .{ .phase = .connect });
     logger.ioFailure(.{ .phase = .relay, .errno = @fromBackingInt(4090) }, .{ .errno = @fromBackingInt(4090) });
     logger.tick(3000);
@@ -618,7 +706,7 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     logger.periodic(4000, &counts);
     logger.stopped(&counts);
     try std.testing.expectEqual(muted, capture.len);
-    logger.snapshot(&counts);
+    logger.snapshot(&counts, .{});
     try std.testing.expect(capture.len > muted);
 }
 
@@ -646,7 +734,7 @@ test "maximum-width text totals, byte units and wrapping deltas stay bounded" {
     var logger: Logger = .{ .level = .debug, .sink = .{ .context = &capture, .write = Capture.write } };
     var counts: Counters = .{};
     inline for (@typeInfo(Counters).@"struct".field_names) |field_name| @field(counts, field_name) = std.math.maxInt(u64);
-    logger.snapshot(&counts);
+    logger.snapshot(&counts, .{});
     logger.periodic(1, &counts);
     try std.testing.expect(std.mem.find(u8, capture.slice(), "15.99EiB") != null);
     const endpoint: std.Io.net.IpAddress = .{ .ip6 = .{ .bytes = @splat(255), .port = 65535 } };

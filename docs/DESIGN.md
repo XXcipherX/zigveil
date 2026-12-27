@@ -574,7 +574,8 @@ side/operation (`client` or `backend`, then read/write/shutdown/socket query) an
 one cause. The [README counter tables](../README.md#clienthello-and-security-limits)
 define all fields. In each snapshot, the sum of the eight operation counters and
 the sum of the eight cause counters separately equal `io_errors` (modulo u64 wrap).
-The dimensions are marginal totals, not a per-side/errno cross-tabulation.
+The raw dimensions are independent totals. SIGUSR1 additionally breaks down
+ECONNRESET and EPIPE by socket side.
 `last_other_io_errno` is an exact last-value gauge for unclassified errno and is
 not part of either sum. Zero-byte nonempty sends have their own `zero_writes` cause
 without an invented Linux errno. Accept failures and proxy deadlines remain
@@ -664,7 +665,9 @@ The ID is the generation-tagged client token, so reused slots remain distinguish
 Route pointers refer to immutable config that outlives Server; no staged name or
 payload slice survives. No new successful recv/send/splice bookkeeping is needed.
 SIGUSR1 bypasses the verbosity threshold because it is an explicit diagnostic.
-Text totals omit zero fields. JSON retains the complete existing `stats` schema.
+Text cause and operation groups omit zero fields. The socket summary and
+visible disconnect rows retain zeros. JSON retains the complete existing
+`stats` schema.
 
 Messages are bounded to 768 bytes and output lines to 4800. Counter groups have
 compile-time maximum-width bounds; JSON/text escaping prevents newlines and control
@@ -689,6 +692,23 @@ The pressure deadline's presence gives the mode. Counting entries suffices
 because each owner starts in normal mode and exits alternate with entries.
 The ten rejection causes partition `rejected` independently of warning filters
 and flushes. Listener registration retries without a rejected slot are excluded.
+
+`Counters.recordIo` owns the original errno and operation accounting.
+`Server.drop` passes the retained I/O failure to `Details.recordIoFailure`
+once before log filtering. Only backend ECONNRESET and EPIPE require extra
+counts, two u64s per owner and the same in each requested mailbox copy.
+The owner reconciles a failed connection before servicing snapshot requests.
+The controller sums these counts from the same generation as `stats`. For
+each errno the client count is the process total minus the backend count.
+`resets_and_pipes` adds the two errno totals and `remaining` subtracts that
+sum from `io_errors`. All arithmetic wraps modulo 2^64. This needs no extra
+probe, per-connection storage or work on successful transfers.
+
+The explicit JSON events `socket_summary`, `client_disconnects` and
+`backend_disconnects` precede `stats`. Text uses the same fields with spaced
+labels and omits the pair of disconnect rows when both sides are empty.
+The six remaining causes and both complete operation groups retain sparse
+text output. Periodic and final reporting use the original counters alone.
 
 [NGINX Stream](https://nginx.org/en/docs/stream/ngx_stream_upstream_module.html#variables)
 separates upstream connect time from session duration. Zigveil measures the

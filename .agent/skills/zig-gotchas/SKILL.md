@@ -139,6 +139,10 @@ the trailing newline when proving bounds. Only canonical ASCII route names
 or fixed labels fit the unescaped string bound. A new string source needs
 its own length and escaping analysis. Copy route slices with `@memcpy` into
 distinct, equally sized storage before the release store.
+Use `+%` and `-%` for the socket summary and per-errno client complements.
+Test each side for nonzero fields when suppressing empty text rows because
+the sum can wrap to zero. Keep the text title and JSON identifier within
+the compile-time size bound.
 
 Linux accept4 may return pending per-connection network errors. Continue only
 within the accept budget; back off for fd/memory pressure and propagate fatal

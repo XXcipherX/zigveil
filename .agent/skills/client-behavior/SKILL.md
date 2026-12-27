@@ -55,6 +55,10 @@ prefix deadlines stay finite. EOF in one direction permits the other direction t
 continue; this is required for request-then-FIN protocols and delayed replies.
 Application resets may destroy queued data and are counted as I/O failures rather
 than graceful FIN. TLS close_notify is application data and is forwarded unchanged.
+`client_disconnects` and `backend_disconnects` identify the socket reporting
+ECONNRESET or EPIPE. A client-side observation alone cannot establish user
+intent or application failure. Compare deltas around a controlled transfer
+and check the result at the endpoints.
 
 ## Diagnostics
 

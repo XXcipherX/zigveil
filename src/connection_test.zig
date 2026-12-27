@@ -1413,6 +1413,10 @@ test "read errno classes and exact unknown errno traverse the production engine"
         try std.testing.expectEqual(if (backend) outcome.Side.backend else outcome.Side.client, detail.side);
         try std.testing.expectEqual(outcome.Operation.read, detail.operation);
         try std.testing.expectEqual(case.err, detail.failure.errno);
+        var details: observations.Details = .{ .admission = undefined, .routes = &.{} };
+        details.recordIoFailure(detail);
+        try std.testing.expectEqual(@as(u64, @intFromBool(backend and case.err == .CONNRESET)), details.backend_disconnects.connection_resets);
+        try std.testing.expectEqual(@as(u64, 0), details.backend_disconnects.broken_pipes);
         try std.testing.expectEqual(@as(u64, if (std.mem.eql(u8, case.cause, "other_io_errors")) @backingInt(case.err) else 0), rig.counts.last_other_io_errno);
     };
 }
@@ -1430,6 +1434,10 @@ test "EPIPE and zero writes identify the destination socket without double count
         rig.drive(&config, 5);
         try std.testing.expectEqual(engine.CloseReason.io_error, rig.conn.reason);
         try expectIoEvent(rig.counts, if (backend) "backend_write_errors" else "client_write_errors", if (zero_write) "zero_writes" else "broken_pipes");
+        var details: observations.Details = .{ .admission = undefined, .routes = &.{} };
+        details.recordIoFailure(rig.conn.io_failure.?);
+        try std.testing.expectEqual(@as(u64, @intFromBool(backend and !zero_write)), details.backend_disconnects.broken_pipes);
+        try std.testing.expectEqual(@as(u64, 0), details.backend_disconnects.connection_resets);
         try std.testing.expectEqual(@as(u64, 0), rig.counts.last_other_io_errno);
     };
 }

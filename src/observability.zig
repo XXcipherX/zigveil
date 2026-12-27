@@ -2,6 +2,7 @@
 const std = @import("std");
 const Config = @import("config.zig").Config;
 const Connection = @import("connection.zig").Connection;
+const Counters = @import("counters.zig").Counters;
 const Admission = @import("admission.zig").Admission;
 const logging = @import("log.zig");
 
@@ -68,6 +69,15 @@ const Rejections = struct {
     epoll_pressure: u64 = 0,
 };
 
+pub const Disconnects = struct {
+    connection_resets: u64 = 0,
+    broken_pipes: u64 = 0,
+
+    pub fn any(self: Disconnects) bool {
+        return self.connection_resets != 0 or self.broken_pipes != 0;
+    }
+};
+
 pub const RouteStats = struct {
     selected: u64 = 0,
     active: u64 = 0,
@@ -81,6 +91,7 @@ pub const Details = struct {
     connecting: u32 = 0,
     prefix: u32 = 0,
     rejections: Rejections = .{},
+    backend_disconnects: Disconnects = .{},
     timings: Timings = .{},
     routes: []RouteStats,
 
@@ -92,6 +103,17 @@ pub const Details = struct {
             }
         }
         unreachable;
+    }
+
+    /// Called once at drop, before filtering logs. The original cause totals
+    /// already include both sockets, so only the backend subset needs storage.
+    pub fn recordIoFailure(self: *Details, detail: @import("connection.zig").IoFailure) void {
+        if (detail.side != .backend or detail.failure != .errno) return;
+        switch (detail.failure.errno) {
+            .CONNRESET => self.backend_disconnects.connection_resets +%= 1,
+            .PIPE => self.backend_disconnects.broken_pipes +%= 1,
+            else => {},
+        }
     }
 
     /// Run only when the reconciled phase changes or the slot closes.
@@ -148,8 +170,9 @@ fn sum(target: anytype, source: @TypeOf(target.*)) void {
 
 /// Read only owner-local data or acquired copies. Peaks from different owners
 /// need not coincide. Totals and maxima of elapsed times do compose.
-pub fn snapshot(log: *const logging.Logger, config: *const Config, owners: []const Owner) void {
+pub fn snapshot(log: *const logging.Logger, config: *const Config, counts: *const Counters, owners: []const Owner) void {
     var rejections: Rejections = .{};
+    var backend_disconnects: Disconnects = .{};
     var timings: Timings = .{};
     var staged: u32 = 0;
     var pressured: u32 = 0;
@@ -178,6 +201,7 @@ pub fn snapshot(log: *const logging.Logger, config: *const Config, owners: []con
         staged += a.staged;
         pressured += @intFromBool(pressure);
         sum(&rejections, d.rejections);
+        sum(&backend_disconnects, d.backend_disconnects);
         inline for (@typeInfo(Timings).@"struct".field_names) |name| @field(timings, name).merge(@field(d.timings, name));
     }
     if (owners.len > 1) log.snapshotDetail("pool_totals", .{ .handshakes = staged, .workers_under_pressure = pressured });
@@ -201,22 +225,27 @@ pub fn snapshot(log: *const logging.Logger, config: *const Config, owners: []con
             .prefix_complete = row.prefix_complete,
         });
     }
+    log.snapshot(counts, backend_disconnects);
 }
 
 test "explicit copies own route rows and preserve timing peaks across generations" {
     var rows = [_]RouteStats{ .{ .selected = 2, .active = 1 }, .{ .selected = 1, .connect_failures = 1 } };
     var live: Details = .{ .admission = Admission.init(32, 4, true), .routes = &rows };
     live.admission.acquired(1, 0);
+    live.recordIoFailure(.{ .side = .backend, .operation = .socket_error, .failure = .{ .errno = .CONNRESET } });
     inline for (@typeInfo(Rejections).@"struct".field_names) |name| live.reject(@field(logging.Warning, name));
     live.returned(.{ .hello_ms = 9, .connect_ms = 0, .prefix_ms = 4, .staging_ms = 13 }, true);
     var storage: [2]RouteStats = undefined;
     var copy: Details = .{ .admission = undefined, .routes = &storage };
     live.copyTo(&copy);
     live.routes[0].active = 0;
+    live.recordIoFailure(.{ .side = .backend, .operation = .shutdown, .failure = .{ .errno = .PIPE } });
     live.reject(.ip_table_full);
     live.admission.released(0, true);
     live.returned(.{ .hello_ms = 5, .connect_ms = null, .prefix_ms = null, .staging_ms = 5 }, false);
     try std.testing.expectEqual(@as(u64, 1), copy.routes[0].active);
+    try std.testing.expectEqual(@as(u64, 1), copy.backend_disconnects.connection_resets);
+    try std.testing.expectEqual(@as(u64, 0), copy.backend_disconnects.broken_pipes);
     try std.testing.expectEqual(@as(u32, 1), copy.admission.staged);
     inline for (@typeInfo(Rejections).@"struct".field_names) |name| try std.testing.expectEqual(@as(u64, 1), @field(copy.rejections, name));
     var combined = copy.timings.staging;
@@ -227,6 +256,7 @@ test "explicit copies own route rows and preserve timing peaks across generation
     try std.testing.expectEqual(@as(u64, 1), combined.incomplete);
     live.copyTo(&copy);
     try std.testing.expectEqual(@as(u64, 0), copy.routes[0].active);
+    try std.testing.expectEqual(@as(u64, 1), copy.backend_disconnects.broken_pipes);
     try std.testing.expectEqual(@as(u64, 2), copy.rejections.ip_table_full);
     try std.testing.expectEqual(@as(u64, 1), copy.timings.connect.samples);
 }

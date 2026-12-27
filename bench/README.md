@@ -43,6 +43,8 @@ Ordinary builds emit lifecycle details before the existing counter records.
 The harness selects `stats` and `worker_stats` by event, so the same reader
 works with older baselines. Snapshot formatting is inside the CPU brackets.
 These trials do not measure continuous DEBUG logging or large route dumps.
+The pass condition still requires zero `stats.io_errors`, including resets
+and broken pipes. A zero `socket_summary.remaining` alone is insufficient.
 
 ### Worker scaling and CPU profiles
 

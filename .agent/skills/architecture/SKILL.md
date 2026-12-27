@@ -161,6 +161,13 @@ too and preserve the exact errno. `last_other_io_errno` is a gauge, not a third 
 Preserve FIN/reset semantics and classify only on failure. Stats retain a fixed
 buffer with a compile-time worst-case bound.
 
+For the SIGUSR1 socket split, `Server.drop` passes the retained I/O failure
+once to `Details.recordIoFailure` before log filtering. Keep only the backend
+ECONNRESET and EPIPE counts in owner-local details. Aggregate their acquired
+copies alongside the matching raw counters. Subtract each from its process
+cause total to recover the client side. Keep `Counters` and `worker_stats`
+unchanged. A socket operation alone cannot identify its errno.
+
 `startup.zig` owns the release string and the startup presentation. Keep the
 text banner at one complete sink write per process after initialization,
 including its single leading blank line. Show the compiled CPU profile and

@@ -696,8 +696,9 @@ metadata, never payloads, ClientHello contents or client IPs.
 ```
 
 `SIGUSR1` requests [diagnostic details](#reading-a-sigusr1-snapshot) and
-cumulative totals, even at `none`. The existing text totals group related
-counters and omit zeros. JSON keeps the complete original `stats` object
+cumulative totals, even at `none`. Text groups related counters and keeps
+zeros in the socket summary and disconnect rows for comparison.
+JSON keeps the complete original `stats` object
 including zero fields and exact byte counts for explicit, periodic and final
 reports. Ordinary log messages retain `time`, `level`, `event` and `message`.
 
@@ -723,9 +724,9 @@ sudo docker kill --signal=USR2 zigveil
 
 ### Reading a SIGUSR1 snapshot
 
-The following details appear only on request, before the existing totals.
-Text prints the event name and `key=value` pairs. JSON emits one object per
-line with typed fields. Select records by `event`. A snapshot can span many
+The following details appear only on request. Text prints a label followed
+by `key=value` pairs. JSON emits one typed object per line before the existing
+`stats` object. Select records by `event`. A snapshot can span many
 lines, especially with a large route table. Allow stderr to drain between
 requests. Counters and peaks cover the current process lifetime across log
 level changes.
@@ -737,6 +738,8 @@ level changes.
 | `rejection_stats` | Process totals by cause. The sum equals `stats.rejected`. |
 | `timing_stats` | One row per setup stage with `samples`, `total_ms`, `max_ms` and `incomplete`. |
 | `route_stats` | One row per configured destination selected at least once. The `route` is the canonical configured SNI or `@fallback`. |
+| `socket_summary` | Process-wide `io_errors` split into `resets_and_pipes` and `remaining`. |
+| `client_disconnects`, `backend_disconnects` | `connection_resets` (ECONNRESET) and `broken_pipes` (EPIPE) on the respective socket. |
 
 **Capacity and protection.** Compare each peak with that worker's actual
 share. Peaks can occur at different times, so adding them can overstate concurrent
@@ -772,6 +775,34 @@ connecting, prefix and half-closed sessions. `connect_failures` counts setup
 and socket connect errors, `connect_timeouts` counts proxy dial deadlines and
 `prefix_complete` counts fully forwarded prefixes. Routes sharing a backend
 stay separate. A completed prefix says nothing about the later TLS outcome.
+
+**Socket errors.** An example from a text snapshot with timestamps omitted
+shows ten fatal I/O outcomes across both sockets.
+
+```text
+socket summary io_errors=10 resets_and_pipes=9 remaining=1
+client disconnects connection_resets=2 broken_pipes=6
+backend disconnects connection_resets=1 broken_pipes=0
+remaining causes socket_timeouts=1
+client socket client_write_errors=6 client_socket_errors=2
+backend socket backend_read_errors=1 backend_socket_errors=1
+```
+
+Eight resets or broken pipes occurred on client sockets and one on a backend
+socket. The tenth outcome was a socket timeout. The last two lines describe
+the operations for those same ten events. Count each event once.
+
+Text always prints `socket summary`. If either side recorded a reset or broken
+pipe, both disconnect rows appear. `remaining causes` lists only nonzero
+[causes](#clienthello-and-security-limits) outside those two. JSON always
+emits all three socket records on SIGUSR1, including zeros. The original
+`stats` object still contains every cause and operation.
+
+Compare changes between snapshots around a workload. The side identifies
+where Zigveil observed the error. It cannot establish who initiated the
+disconnect or whether the application succeeded. A zero `remaining` means
+all recorded I/O errors were resets or broken pipes. Clean FIN, backend
+connect failures and proxy deadlines stay outside `io_errors`.
 
 ## ClientHello and security limits
 

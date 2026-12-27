@@ -52,6 +52,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | EOF and FIN | Both half-close orders, drain before FIN/ENOTCONN, opposite buffered data, no repeated shutdown |
 | Failures | Connect/read/write failures, fatal shutdown and ENOTCONN with pending reset on both peers |
 | Error dimensions | Exact errno through production read/write/shutdown/SO_ERROR paths; both socket roles, unknown errno, zero writes, aggregate consistency and no double count |
+| Socket summary | Mixed worker totals, disconnects by socket, remaining causes, empty sides, wrapping u64 arithmetic and unchanged raw JSON |
 | Stats bounds | Maximum-width u64 values produce complete JSON within the fixed 4096-byte buffer |
 | Startup banner | Disabled and independent per-IP limits, singular counts, effective burst and nominal adaptive thresholds |
 | Lifecycle observations | Partial sends and async connect with deterministic timestamps, unreached stages, maxima, isolated mailbox copies, same-dispatch closes and bounded text/JSON |
@@ -94,6 +95,8 @@ Tests distinguish configured SNI `fallback` from `@fallback` on the same
 endpoint, suppress raw unknown names, verify DEBUG timing fields and exercise
 peak occupancy and pressure transitions at uneven worker capacities. Muted
 snapshots retain IP and pacing refusal causes across workers and log levels.
+For each SIGUSR1 the harness also reconciles both disconnect rows to the errno totals,
+the remaining six causes to `remaining` and worker I/O totals to `stats.io_errors`.
 
 Live logging tests check compact cumulative text, rates, explicit grouped totals,
 quiet established idle connections, warning bursts with backend/errno context and
@@ -111,15 +114,17 @@ and immediate reuse of the old port are checked separately. These tests run for
 both shared-splice and buffered binaries through the existing CI matrix. Native
 Docker smoke also stops an open relay through the PID 1 entrypoint with a generous
 ten-second bound, then restarts the container on the same port with two workers.
-It requests SIGUSR1 at warn, checks both pools and one active route, then sends
-more bytes on that same stream. The shutdown watchdog limits remain unchanged.
+It requests SIGUSR1 at warn, checks both pools, one active route and a clean
+socket summary, then sends more bytes on that same stream. The shutdown
+watchdog limits remain unchanged.
 
 Controlled client and backend RST tests use zero SO_LINGER after an echoed prefix.
 The daemon is stopped temporarily with SIGSTOP while RST is queued, then resumed:
 the existing EPOLLERR probe deterministically reports ECONNRESET on the correct
-socket side. Each test checks exact operation/cause dimensions and both aggregate
-sums. Both FIN orders and full-duplex bulk additionally require zero I/O errors
-after clean drain. EPIPE is checked through the production engine for both send
+socket side. Each test checks exact operation/cause dimensions and the
+corresponding disconnect row in single- and multi-worker mode, including a
+muted backend reset. Both FIN orders and full-duplex bulk additionally require
+zero I/O errors after clean drain. EPIPE is checked through the production engine for both send
 destinations and a real Linux socketpair after local SHUT_WR. A daemon-level EPIPE
 race is not asserted: its existing error probe can consume reset before send.
 

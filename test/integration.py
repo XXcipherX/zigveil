@@ -23,8 +23,10 @@ DIAGNOSTICS = False
 SANITIZER_THREADS = 0
 IO_OPERATIONS = ("client_read_errors", "client_write_errors", "backend_read_errors", "backend_write_errors",
                  "client_shutdown_errors", "backend_shutdown_errors", "client_socket_errors", "backend_socket_errors")
-IO_CAUSES = ("connection_resets", "broken_pipes", "not_connected", "connection_aborts",
-             "socket_timeouts", "network_errors", "other_io_errors", "zero_writes")
+DISCONNECT_CAUSES = ("connection_resets", "broken_pipes")
+REMAINING_CAUSES = ("not_connected", "connection_aborts", "socket_timeouts", "network_errors",
+                    "other_io_errors", "zero_writes")
+IO_CAUSES = DISCONNECT_CAUSES + REMAINING_CAUSES
 
 
 def build_identity(output):
@@ -269,6 +271,20 @@ class Daemon:
             totals, = self.records("pool_totals")
             assert totals["handshakes"] == staged, totals
             assert totals["workers_under_pressure"] == sum(p["adaptive"] == "pressure" for p in pools), totals
+            errors = [int(re.search(r"\bio_errors=(\d+)", row["message"])[1]) for row in self.records("worker_stats")]
+            assert sum(errors) == counts["io_errors"], errors
+        summary, = self.records("socket_summary")
+        client, = self.records("client_disconnects")
+        backend, = self.records("backend_disconnects")
+        assert summary["io_errors"] == counts["io_errors"], summary
+        assert summary["resets_and_pipes"] == sum(counts[k] for k in DISCONNECT_CAUSES), summary
+        assert summary["remaining"] == sum(counts[k] for k in REMAINING_CAUSES), summary
+        assert summary["resets_and_pipes"] + summary["remaining"] == counts["io_errors"], summary
+        for key in DISCONNECT_CAUSES:
+            assert client[key] + backend[key] == counts[key], (client, backend)
+        for side, row in (("client", client), ("backend", backend)):
+            operations = sum(counts[k] for k in IO_OPERATIONS if k.startswith(side + "_"))
+            assert 0 <= sum(row[k] for k in DISCONNECT_CAUSES) <= operations, row
         assert sum(value for key, value in denied.items() if key != "event") == counts["rejected"], denied
         assert sum(r["selected"] for r in routes) == counts["routed"], routes
         assert sum(r["connect_failures"] for r in routes) == counts["connect_failures"], routes
@@ -742,6 +758,8 @@ class Integration(unittest.TestCase):
             self.assert_io_dimensions(counts, 1)
             self.assertEqual(1, counts["client_socket_errors"])
             self.assertEqual(1, counts["connection_resets"])
+            self.assertEqual(1, proxy.records("client_disconnects")[0]["connection_resets"])
+            self.assertEqual(0, proxy.records("backend_disconnects")[0]["connection_resets"])
             self.assertEqual(0, counts["last_other_io_errno"])
             self.assertEqual(0, counts["connect_failures"])
             self.assertEqual(0, counts["accept_errors"])
@@ -760,7 +778,7 @@ class Integration(unittest.TestCase):
             sock.close()
             reset_done.set()
 
-        with Origin(reset_backend) as origin, Daemon(origin.address) as proxy:
+        with Origin(reset_backend) as origin, Daemon(origin.address, log_level="none") as proxy:
             with proxy.connect() as client:
                 try:
                     client.sendall(wire)
@@ -777,6 +795,8 @@ class Integration(unittest.TestCase):
             self.assert_io_dimensions(counts, 1)
             self.assertEqual(1, counts["backend_socket_errors"])
             self.assertEqual(1, counts["connection_resets"])
+            self.assertEqual(0, proxy.records("client_disconnects")[0]["connection_resets"])
+            self.assertEqual(1, proxy.records("backend_disconnects")[0]["connection_resets"])
             self.assertEqual(0, counts["last_other_io_errno"])
             self.assertEqual(0, counts["connect_failures"])
             self.assertEqual(0, counts["accept_errors"])
@@ -912,9 +932,12 @@ class Integration(unittest.TestCase):
             old = len(logs)
             old_diagnostics = len([e for e in proxy.events() if e.get("event") == "dataplane"])
             proxy.process.send_signal(signal.SIGUSR1)
-            proxy.wait_for(lambda: "traffic | total: up=" in proxy.logs()[old:] and
+            proxy.wait_for(lambda: "socket summary io_errors=0 resets_and_pipes=0 remaining=0\n" in proxy.logs()[old:] and
                            (not DIAGNOSTICS or len([e for e in proxy.events() if e.get("event") == "dataplane"]) > old_diagnostics))
             self.assertIn("totals active=0 accepted=1 routed=1 closed=1", proxy.logs()[old:])
+            self.assertIn("traffic | total: up=", proxy.logs()[old:])
+            self.assertNotIn(" disconnects ", proxy.logs()[old:])
+            self.assertNotIn("remaining causes", proxy.logs()[old:])
             self.assertIn("pool_stats worker=0 connections=0 peak_connections=1 max_connections=32", proxy.logs()[old:])
             self.assertIn("timing_stats stage=staging samples=1", proxy.logs()[old:])
             self.assertIn("route_stats route=example.com selected=1 active=0", proxy.logs()[old:])
@@ -1178,6 +1201,7 @@ class Integration(unittest.TestCase):
             self.assertFalse(any(event.get("event") == "connection" for event in events))
             self.assertNotIn("PRIVATE-PAYLOAD", proxy.logs())
             self.assertNotIn('"level":"warn"', proxy.logs())
+            self.assertFalse(any(e["event"] in ("socket_summary", "client_disconnects", "backend_disconnects") for e in events))
             counts = proxy.snapshot()
             self.assert_io_dimensions(counts, 1)
             self.assertEqual(1, counts["connection_resets"])
