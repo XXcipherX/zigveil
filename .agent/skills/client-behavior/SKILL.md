@@ -65,3 +65,8 @@ not real protocol interoperability. Current tests additionally complete real TLS
 through an IPv6 backend and through a PROXY v2-consuming default backend. These
 tests do not imply compatibility with every client. Classification counters can
 describe input that was successfully forwarded; use fallback_routed alongside them.
+In `route_stats`, `prefix_complete` means the proxy sent the full initial debt.
+Only the endpoints can confirm a successful TLS or application handshake.
+An IP or pacing refusal occurs before a route is known. Compare changes in
+`rejection_stats` with controlled client outcomes, especially behind CGNAT.
+Never infer the identity or intent of a rejected client from these counters.

@@ -50,6 +50,7 @@ pub const Connection = struct {
     reason: CloseReason = .complete,
     closed_phase: logging.Phase = .hello,
     accepted_ms: u64,
+    selected_ms: u64 = 0,
     route: ?*const config_mod.Route = null,
     fallback: bool = false,
     hello_timeout: bool = false,
@@ -232,6 +233,7 @@ pub const Connection = struct {
 
     fn startBackend(self: *Connection, io: anytype, config: *const Config, endpoint: config_mod.Address, fallback: bool, now: u64, counts: *Counters) void {
         self.fallback = fallback;
+        self.selected_ms = now;
         counts.routed +%= 1;
         if (fallback) counts.fallback_routed +%= 1;
 

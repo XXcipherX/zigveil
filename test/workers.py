@@ -38,13 +38,10 @@ def listener_count(daemon):
 
 
 def worker_snapshots(daemon):
-    old = len([e for e in daemon.events() if e.get("event") == "worker_stats"])
     counts = daemon.snapshot()
-    daemon.wait_for(lambda: len([e for e in daemon.events() if e.get("event") == "worker_stats"])
-                    >= old + daemon.config["workers"])
-    records = [e for e in daemon.events() if e.get("event") == "worker_stats"][old:]
+    records = daemon.records("worker_stats")
     return counts, [{key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", e["message"])}
-                    for e in records[:daemon.config["workers"]]]
+                    for e in records]
 
 
 class Workers(unittest.TestCase):
@@ -59,12 +56,20 @@ class Workers(unittest.TestCase):
             counts, owners = worker_snapshots(daemon)
             # Staging splits 5 + 4. Each owner must independently stop this
             # burst at 4 and 3, even when the other owner is already pacing.
-            for owner in owners:
+            for owner, pool in zip(owners, daemon.records("pool_stats")):
                 high = 4 if owner["worker"] == 0 else 3
                 self.assertEqual(min(high, owner["accepted"]), owner["active"], owners)
+                self.assertEqual(high + 1, pool["max_handshakes"])
+                self.assertEqual(owner["active"], pool["hello"])
+                self.assertEqual(owner["active"], pool["peak_handshakes"])
+                self.assertEqual("pressure" if owner["active"] == high else "normal", pool["adaptive"])
             self.assertEqual(32 - counts["active"], counts["rejected"])
+            self.assertEqual(counts["rejected"], daemon.records("rejection_stats")[0]["admission_paced"])
             stack.close()
             daemon.wait_for(lambda: daemon.snapshot()["active"] == 0)
+            for pool in daemon.records("pool_stats"):
+                self.assertEqual("normal", pool["adaptive"])
+                self.assertEqual(pool["pressure_entries"], pool["pressure_exits"])
             with daemon.connect() as client:
                 client.sendall(base.hello())
                 client.shutdown(socket.SHUT_WR)
@@ -84,6 +89,9 @@ class Workers(unittest.TestCase):
                 counts, owners = worker_snapshots(daemon)
                 self.assertTrue(all(w["accepted"] > 0 for w in owners), owners)
                 self.assertEqual((3, 29, 0), (counts["active"], counts["rejected"], counts["closed"]))
+                reason = {"max_handshakes": "ip_handshakes", "max_connections": "ip_connections",
+                          "rate_per_second": "ip_rate"}[setting]
+                self.assertEqual(29, daemon.records("rejection_stats")[0][reason])
                 self.assertEqual(3, sum(w["active"] for w in owners))
                 stack.close()
                 daemon.wait_for(lambda: daemon.snapshot()["closed"] == 3)
@@ -109,6 +117,11 @@ class Workers(unittest.TestCase):
             counts, workers = worker_snapshots(daemon)
             self.assertEqual(0, counts["active"])
             self.assertEqual(32, counts["routed"])
+            route, = daemon.records("route_stats")
+            self.assertEqual(("example.com", 32, 32, 0),
+                             (route["route"], route["selected"], route["prefix_complete"], route["active"]))
+            self.assertEqual([34, 33], [p["max_connections"] for p in daemon.records("pool_stats")])
+            self.assertEqual([18, 17], [p["max_handshakes"] for p in daemon.records("pool_stats")])
             self.assertEqual(byte_count, counts["bytes_client_to_backend"])
             self.assertEqual(byte_count, counts["bytes_backend_to_client"])
             self.assertEqual({0, 1}, {w["worker"] for w in workers if w["routed"]})
@@ -261,6 +274,7 @@ if __name__ == "__main__":
     base.Daemon = WorkerDaemon
     # Reuse real protocol/FIN/pressure checks without copying their harness.
     selected = (
+        "test_snapshot_separates_static_routes_from_fallback_and_live_hello",
         "test_per_ip_stage_connection_and_address_lifetimes",
         "test_text_startup_banner_matches_binary_and_process_config",
         "test_json_startup_preserves_filtered_events",

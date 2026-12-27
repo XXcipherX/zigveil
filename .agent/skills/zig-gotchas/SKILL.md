@@ -133,6 +133,12 @@ config-owned route and final phase only at lifecycle boundaries. Validate
 none/error/warn/info/debug and text/json before any startup resolution. Keep SIGUSR2 in the signalfd mask;
 explicit snapshots and --check bypass automatic verbosity. Escape message control
 bytes and preserve fixed-buffer worst-case bounds, including max-u64 byte units.
+For flat SIGUSR1 details, keep the same reflected fields in both formats.
+`std.json.Stringify` writes to `std.Io.Writer.fixed`. Count punctuation and
+the trailing newline when proving bounds. Only canonical ASCII route names
+or fixed labels fit the unescaped string bound. A new string source needs
+its own length and escaping analysis. Copy route slices with `@memcpy` into
+distinct, equally sized storage before the release store.
 
 Linux accept4 may return pending per-connection network errors. Continue only
 within the accept budget; back off for fd/memory pressure and propagate fatal

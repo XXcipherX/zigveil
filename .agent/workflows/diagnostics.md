@@ -57,6 +57,33 @@ If an event loop fails, peers stop and the process exits with an error. The
 controller checks 30-second heartbeats; log transport backpressure can also stall
 control. Stop watchdogs remain the final external bound.
 
+## Reading lifecycle details
+
+Take two SIGUSR1 snapshots from the same process, allowing each to finish.
+Filter JSON by `event`. The [snapshot reference](../../README.md#reading-a-sigusr1-snapshot)
+defines the typed records and text fields. Match `pool_stats.worker` with the
+ID inside `worker_stats`. Compare local peaks to local limits. Never add peaks.
+High `hello` suggests slow or silent clients, `connecting` suggests delayed
+backend establishment and `prefix` suggests initial write backpressure.
+Compare `pressure_entries` and `pressure_exits` with `admission_paced`.
+An owner can enter and leave pressure without rejecting a connection.
+
+Use the change in `rejection_stats` over the change in `accepted` to estimate
+the affected fraction when the denominator is positive. Compare that window
+with known client failures and NAT concentration. Reconcile all causes to
+`rejected` even if WARN was muted. Never attribute a pre-routing refusal to
+a particular SNI.
+
+For each `timing_stats.stage`, divide the change in `total_ms` by the change
+in `samples` when positive. A high `incomplete` count changes interpretation.
+Samples are added together when staging returns. Inspect live pool phases
+for pending work. A zero-ms dial is possible. An absent DEBUG field means
+the phase was never reached. Compare `route_stats.selected`, `active`,
+`connect_failures`, `connect_timeouts` and `prefix_complete` across the
+configured destinations. `@fallback` identifies the default destination.
+
+## Failure diagnosis
+
 Hostname backends resolve once during startup and `--check`, using the environment's
 hosts/resolver files. Resolution errors prevent listening; a DNS change requires a
 restart. The selected IPv4 (otherwise IPv6) still undergoes self-target checks.

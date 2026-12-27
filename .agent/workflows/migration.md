@@ -8,7 +8,13 @@ For Zigveil 2.0.0, update any text log filters that expect a single INFO start
 line or silent startup at warn/error. The banner is emitted once per process.
 Allow for `Admission` between `Resources` and `Logging`, including an optional
 `Rate` line when per-IP rate limiting is active.
-Existing JSON event consumers and configurations need no change.
+Existing configurations and the JSON `stats` schema remain valid.
+
+SIGUSR1 now includes typed `pool_stats`, multi-worker `pool_totals`,
+`rejection_stats`, `timing_stats` and sparse `route_stats` before the original
+totals. Check strict event allowlists and text parsers. Select the `stats`
+event for the original JSON counters. DEBUG closes gain timing fields.
+Take new baselines after restart because counters and peaks start over.
 
 Omitted `per_ip` keeps all source limits off. Older binaries reject this new
 key, even with zero limits. Retain the old JSON for rollback. A restart resets

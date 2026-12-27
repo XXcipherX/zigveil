@@ -105,6 +105,7 @@ pub const Closed = struct {
     context: Context,
     zero_write: bool = false,
     hello_timeout: bool = false,
+    setup: @import("observability.zig").Setup,
 };
 
 /// The sink seam captures the production logger in unit tests. Serving uses stderr.
@@ -299,13 +300,52 @@ pub const Logger = struct {
         self.sink.write(self.sink.context, counts.snapshot(&bytes));
     }
 
+    /// Additional SIGUSR1 records share one field list in text and JSON.
+    /// Strings are fixed labels or canonical configured DNS names.
+    pub fn snapshotDetail(self: *const Logger, comptime event: []const u8, fields: anytype) void {
+        const info = @typeInfo(@TypeOf(fields)).@"struct";
+        comptime {
+            var bound = event.len + 16;
+            for (info.field_names, info.field_types) |key, T| {
+                if (T != []const u8 and T != u64 and T != u32 and T != usize)
+                    @compileError("Update the snapshot width bound for this field type");
+                bound += key.len + 4;
+                bound += if (T == []const u8) 255 else 20;
+            }
+            if (bound > message_capacity) @compileError("Snapshot detail exceeds fixed buffer");
+        }
+        if (self.format == .json) {
+            var storage: [message_capacity]u8 = undefined;
+            var writer = std.Io.Writer.fixed(&storage);
+            var json: std.json.Stringify = .{ .writer = &writer };
+            json.beginObject() catch unreachable;
+            json.objectField("event") catch unreachable;
+            json.write(event) catch unreachable;
+            inline for (info.field_names) |key| {
+                json.objectField(key) catch unreachable;
+                json.write(@field(fields, key)) catch unreachable;
+            }
+            json.endObject() catch unreachable;
+            writer.writeByte('\n') catch unreachable;
+            self.sink.write(self.sink.context, writer.buffered());
+        } else {
+            var body: Message = .{};
+            body.append(event, .{});
+            inline for (info.field_names, info.field_types) |key, T| {
+                const fmt = if (T == []const u8) "{s}" else "{d}";
+                body.append(" " ++ key ++ "=" ++ fmt, .{@field(fields, key)});
+            }
+            self.emit(.info, event, body.slice());
+        }
+    }
+
     /// One final lifecycle record; route names refer only to immutable config.
     pub fn closed(self: *const Logger, detail: Closed) void {
         if (!self.enabled(.debug)) return;
         // A configured DNS name is at most 253 bytes; CloseReason tags fit 32.
         std.debug.assert(detail.route.len <= 253 and detail.reason.len <= 32);
         comptime {
-            if (253 + 32 + 20 + 24 + 100 + 160 + 20 > message_capacity) @compileError("Close context exceeds log message buffer");
+            if (253 + 32 + 20 + 24 + 100 + 160 + 20 + 136 > message_capacity) @compileError("Close context exceeds log message buffer");
         }
         var body: Message = .{};
         body.append("connection id={d} | closed | duration={f}s | route={s} | reason={s}", .{
@@ -313,6 +353,10 @@ pub const Logger = struct {
         });
         appendContext(&body, detail.context);
         if (detail.hello_timeout) body.append(" hello_timeout=true", .{});
+        body.append(" | hello_ms={d}", .{detail.setup.hello_ms});
+        if (detail.setup.connect_ms) |ms| body.append(" connect_ms={d}", .{ms});
+        if (detail.setup.prefix_ms) |ms| body.append(" prefix_ms={d}", .{ms});
+        body.append(" staging_ms={d}", .{detail.setup.staging_ms});
         self.emit(.debug, "connection_closed", body.slice());
     }
 
@@ -507,6 +551,23 @@ const Capture = struct {
     }
 };
 
+test "explicit details fit maximum numeric and route widths at none" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
+    const name: [253]u8 = @splat('z');
+    const fields = .{ .route = @as([]const u8, &name), .active = @as(u64, std.math.maxInt(u64)) };
+    logger.snapshotDetail("route_stats", fields);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "route_stats route=") != null);
+    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), " active=18446744073709551615\n"));
+    capture.len = 0;
+    logger.format = .json;
+    logger.snapshotDetail("route_stats", fields);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, capture.slice(), .{ .parse_numbers = false });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings(&name, parsed.value.object.get("route").?.string);
+    try std.testing.expectEqualStrings("18446744073709551615", parsed.value.object.get("active").?.number_string);
+}
+
 test "worker identity is escaped bounded metadata in text and JSON" {
     var capture: Capture = .{};
     var logger: Logger = .{ .worker_id = 15, .sink = .{ .context = &capture, .write = Capture.write } };
@@ -594,9 +655,19 @@ test "maximum-width text totals, byte units and wrapping deltas stay bounded" {
     logger.last_warning = .{ .kind = .connection_capacity, .context = context };
     logger.flush();
     const route: [253]u8 = @splat('a');
-    logger.closed(.{ .id = std.math.maxInt(u64), .lifetime_ms = std.math.maxInt(u64), .route = &route, .reason = "proxy_metadata_failed", .context = context, .hello_timeout = true });
+    const max = std.math.maxInt(u64);
+    logger.closed(.{
+        .id = max,
+        .lifetime_ms = max,
+        .route = &route,
+        .reason = "proxy_metadata_failed",
+        .context = context,
+        .hello_timeout = true,
+        .setup = .{ .hello_ms = max, .connect_ms = max, .prefix_ms = max, .staging_ms = max },
+    });
     try std.testing.expect(std.mem.find(u8, capture.slice(), "message exceeds log limit") == null);
     try std.testing.expect(std.mem.find(u8, capture.slice(), "hello_timeout=true") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "staging_ms=18446744073709551615") != null);
     capture.len = 0;
     counts.bytes_client_to_backend = 2;
     counts.bytes_backend_to_client = 4;

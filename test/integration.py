@@ -238,15 +238,50 @@ class Daemon:
         return sock
 
     def snapshot(self):
-        def snapshots():
-            return [event for event in self.events() if event.get("event") == "stats"]
-        def diagnostics():
-            return [event for event in self.events() if event.get("event") == "dataplane"]
-        old = len(snapshots())
-        old_diagnostics = len(diagnostics())
+        # JSON fixtures disable periodic stats. Wait for this entire generation,
+        # including worker records that follow the aggregate.
+        start = len(self.events())
+        workers = self.config.get("workers", 1)
+
+        def complete():
+            self.last_snapshot = self.events()[start:]
+            return (self.records("stats") and (not DIAGNOSTICS or self.records("dataplane")) and
+                    (workers == 1 or len(self.records("worker_stats")) == workers))
+
         self.process.send_signal(signal.SIGUSR1)
-        self.wait_for(lambda: len(snapshots()) > old and (not DIAGNOSTICS or len(diagnostics()) > old_diagnostics))
-        return snapshots()[-1]
+        self.wait_for(complete)
+        counts, = self.records("stats")
+        pools = self.records("pool_stats")
+        denied, = self.records("rejection_stats")
+        routes = self.records("route_stats")
+        timers = {row["stage"]: row for row in self.records("timing_stats")}
+        assert [p["worker"] for p in pools] == list(range(workers)), pools
+        for key in ("max_connections", "max_handshakes"):
+            assert sum(p[key] for p in pools) == self.config[key], pools
+        assert sum(p["connections"] for p in pools) == counts["active"], pools
+        for pool in pools:
+            assert pool["connections"] <= pool["peak_connections"] <= pool["max_connections"], pool
+            assert pool["handshakes"] <= pool["peak_handshakes"] <= pool["max_handshakes"], pool
+            assert pool["hello"] + pool["connecting"] + pool["prefix"] == pool["handshakes"], pool
+            assert pool["pressure_entries"] - pool["pressure_exits"] == (pool["adaptive"] == "pressure"), pool
+        staged = sum(p["handshakes"] for p in pools)
+        if workers > 1:
+            totals, = self.records("pool_totals")
+            assert totals["handshakes"] == staged, totals
+            assert totals["workers_under_pressure"] == sum(p["adaptive"] == "pressure" for p in pools), totals
+        assert sum(value for key, value in denied.items() if key != "event") == counts["rejected"], denied
+        assert sum(r["selected"] for r in routes) == counts["routed"], routes
+        assert sum(r["connect_failures"] for r in routes) == counts["connect_failures"], routes
+        assert sum(r["active"] for r in routes) + sum(p["hello"] for p in pools) == counts["active"], routes
+        assert timers["staging"]["samples"] == counts["closed"] + counts["active"] - staged, timers
+        for stage, following in (("hello", "connect"), ("connect", "prefix")):
+            assert timers[stage]["samples"] - timers[stage]["incomplete"] == timers[following]["samples"], timers
+        assert timers["staging"]["total_ms"] == sum(timers[s]["total_ms"] for s in ("hello", "connect", "prefix")), timers
+        assert sum(r["prefix_complete"] for r in routes) == timers["staging"]["samples"] - timers["staging"]["incomplete"], timers
+        return counts
+
+    def records(self, event):
+        return [row for row in self.last_snapshot if row.get("event") == event]
 
     @contextlib.contextmanager
     def paused(self):
@@ -426,6 +461,30 @@ class Integration(unittest.TestCase):
                 self.assertEqual(1, counts["missing_sni"])
                 self.assertEqual(5, counts["invalid_client_hello"])
 
+    def test_snapshot_separates_static_routes_from_fallback_and_live_hello(self):
+        with Origin() as origin:
+            routes = [{"sni": name, "backend": origin.address} for name in ("unused.example", "Fallback")]
+            with Daemon(origin.address, routes=routes, fallback=origin.address, hello_timeout_ms=60000,
+                        log_level="none") as proxy:
+                with proxy.connect(), proxy.connect() as known, proxy.connect() as unknown:
+                    for client, name in ((known, "FALLBACK"), (unknown, "private.invalid")):
+                        wire = hello(name)
+                        client.sendall(wire)
+                        self.assertEqual(wire, exact(client, len(wire)))
+                    proxy.wait_for(lambda: proxy.snapshot()["active"] == 3)
+                    self.assertEqual(1, sum(p["hello"] for p in proxy.records("pool_stats")))
+                    self.assertTrue(all(p["adaptive"] == "disabled" for p in proxy.records("pool_stats")))
+                    rows = proxy.records("route_stats")
+                    self.assertEqual(["fallback", "@fallback"], [row["route"] for row in rows])
+                    for row in rows:
+                        self.assertEqual((1, 1, 1), (row["selected"], row["active"], row["prefix_complete"]))
+                    self.assertNotIn("private.invalid", proxy.logs())
+                    self.assertNotIn("unused.example", proxy.logs())
+                self.assert_clean_drain(proxy)
+                self.assertEqual([0, 0], [r["active"] for r in proxy.records("route_stats")])
+                times = {row["stage"]: (row["samples"], row["incomplete"]) for row in proxy.records("timing_stats")}
+                self.assertEqual({"hello": (3, 1), "connect": (2, 0), "prefix": (2, 0), "staging": (3, 1)}, times)
+
     def test_partial_eof_timeout_and_empty_input_fallback_policy(self):
         received = []
         def after_fin(sock):
@@ -560,6 +619,8 @@ class Integration(unittest.TestCase):
             counts = proxy.snapshot()
             self.assertEqual(1, counts["connect_failures"])
             self.assertEqual(0, counts["fallback_routed"])
+            row, = proxy.records("route_stats")
+            self.assertEqual(("example.com", 1, 0), (row["route"], row["connect_failures"], row["prefix_complete"]))
             self.assertEqual([], received)
         with Origin() as origin, Daemon(origin.address, fallback=unused, fallback_proxy_protocol=2) as proxy:
             with proxy.connect() as client:
@@ -570,6 +631,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(1, counts["routed"])
             self.assertEqual(1, counts["fallback_routed"])
             self.assertEqual(1, counts["connect_failures"])
+            row, = proxy.records("route_stats")
+            self.assertEqual(("@fallback", 1, 0), (row["route"], row["connect_failures"], row["prefix_complete"]))
 
     def test_optional_tcp_liveness_preserves_prefix_bulk_and_fin(self):
         keepalive = {"idle_seconds": 180, "interval_seconds": 15, "probes": 5}
@@ -845,12 +908,16 @@ class Integration(unittest.TestCase):
             self.assertNotIn('{"event"', logs)
             self.assertNotIn("DEBUG", logs)
             self.assertNotIn("io_errors=0", logs)
+            self.assertNotIn("pool_stats", logs)
             old = len(logs)
             old_diagnostics = len([e for e in proxy.events() if e.get("event") == "dataplane"])
             proxy.process.send_signal(signal.SIGUSR1)
             proxy.wait_for(lambda: "traffic | total: up=" in proxy.logs()[old:] and
                            (not DIAGNOSTICS or len([e for e in proxy.events() if e.get("event") == "dataplane"]) > old_diagnostics))
             self.assertIn("totals active=0 accepted=1 routed=1 closed=1", proxy.logs()[old:])
+            self.assertIn("pool_stats worker=0 connections=0 peak_connections=1 max_connections=32", proxy.logs()[old:])
+            self.assertIn("timing_stats stage=staging samples=1", proxy.logs()[old:])
+            self.assertIn("route_stats route=example.com selected=1 active=0", proxy.logs()[old:])
             # Idle timer ticks must not repeat the same totals or status line.
             stable = proxy.logs()
             time.sleep(1.3)
@@ -943,6 +1010,14 @@ class Integration(unittest.TestCase):
                 if closed:
                     self.assertIn("reason=timeout phase=hello", closed[0]["message"])
                     self.assertIn("route=example.com | reason=timeout phase=idle", closed[1]["message"])
+                    self.assertNotIn("connect_ms=", closed[0]["message"])
+                    first = dict(re.findall(r"(\w+_ms)=(\d+)", closed[0]["message"]))
+                    self.assertEqual(first["hello_ms"], first["staging_ms"])
+                    self.assertGreaterEqual(int(first["hello_ms"]), 250)
+                    times = {k: int(v) for k, v in re.findall(r"(\w+_ms)=(\d+)", closed[1]["message"])}
+                    self.assertEqual(times["hello_ms"] + times["connect_ms"] + times["prefix_ms"], times["staging_ms"])
+                    staging = next(r for r in proxy.records("timing_stats") if r["stage"] == "staging")
+                    self.assertEqual(int(first["staging_ms"]) + times["staging_ms"], staging["total_ms"])
                     for event in closed:
                         self.assertRegex(event["message"], r"duration=[\d.]+s")
                 self.assertFalse(any(event.get("event") == "connection" for event in events))
@@ -975,6 +1050,8 @@ class Integration(unittest.TestCase):
                             self.assert_closed(rejected)
                         counts = proxy.snapshot()
                         self.assertEqual((2, 2, 0), (counts["active"], counts["rejected"], counts["fallback_routed"]))
+                        reasons, = proxy.records("rejection_stats")
+                        self.assertEqual((1, 1), (reasons["ip_connections"], reasons["ip_handshakes"]))
                     proxy.wait_for(lambda: proxy.snapshot()["active"] == 1)
                     with proxy.connect() as replacement:
                         replacement.sendall(wire)
@@ -1015,6 +1092,9 @@ class Integration(unittest.TestCase):
             self.assert_closed(refused)
             counts = proxy.snapshot()
             self.assertEqual((3, 1, 0), (counts["active"], counts["rejected"], counts["fallback_routed"]))
+            pool, = proxy.records("pool_stats")
+            self.assertEqual(("pressure", 1, 0), (pool["adaptive"], pool["pressure_entries"], pool["pressure_exits"]))
+            self.assertEqual(1, proxy.records("rejection_stats")[0]["admission_paced"])
             # Draining one prefix returns staging to the low mark, even though
             # the relay remains active. The fourth token is still available.
             held[0].sendall(hello())
@@ -1027,6 +1107,9 @@ class Integration(unittest.TestCase):
             self.assert_clean_drain(proxy)
             proxy.wait_for(lambda: "admission_paced=1" in proxy.logs())
             self.assertEqual(1, proxy.snapshot()["rejected"])
+            pool, = proxy.records("pool_stats")
+            self.assertEqual(("normal", 2, 2), (pool["adaptive"], pool["pressure_entries"], pool["pressure_exits"]))
+            self.assertEqual(3, pool["peak_handshakes"])
 
     def test_adaptive_live_relays_keep_forwarding_and_paced_admission_reopens(self):
         with Origin() as origin, Daemon(
@@ -1074,6 +1157,7 @@ class Integration(unittest.TestCase):
                     self.assertEqual(1, len(warnings))
                     self.assertIn(f"{cause}=1 | last: cause={cause} phase=accept", warnings[0]["message"])
                     self.assertEqual(1, proxy.snapshot()["rejected"])
+                    self.assertEqual(1, proxy.records("rejection_stats")[0][cause])
 
     def test_debug_reset_details_do_not_change_accounting_or_log_payload(self):
         with Origin() as origin, Daemon(origin.address, log_level="debug") as proxy:
@@ -1375,7 +1459,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--binary", default=BINARY)
     parser.add_argument("--splice", action="store_true", help="enable kernel pipe ownership regressions")
-    parser.add_argument("--diagnostics", action="store_true", help="wait for both SIGUSR1 records of an instrumented build")
+    parser.add_argument("--diagnostics", action="store_true", help="also wait for the instrumented SIGUSR1 dataplane record")
     args, rest = parser.parse_known_args()
     BINARY = str(Path(args.binary).resolve())
     SPLICE = args.splice

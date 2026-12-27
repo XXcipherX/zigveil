@@ -7,6 +7,7 @@ const fixture = @import("test_hello.zig");
 const outcome = @import("io_result.zig");
 const relay_pipe = @import("relay_pipe.zig");
 const proxy_protocol = @import("proxy_protocol.zig");
+const observations = @import("observability.zig");
 
 const FakePipe = struct { data: [65536]u8 = undefined, len: usize = 0 };
 
@@ -851,6 +852,18 @@ test "connect readiness, immediate failure and asynchronous SO_ERROR failure" {
     try std.testing.expectEqual(outcome.Errno.CONNREFUSED, failed.conn.connect_errno.?);
     try std.testing.expectEqual(@import("log.zig").Phase.connect, failed.conn.closed_phase);
     try std.testing.expectEqual(@as(u64, 0), failed.counts.io_errors);
+    const setup = observations.Setup.measure(&failed.conn, failed.now);
+    try std.testing.expectEqual(@as(?u64, 0), setup.connect_ms);
+    try std.testing.expect(setup.prefix_ms == null);
+    var rows = [_]observations.RouteStats{.{}};
+    var details: observations.Details = .{ .routes = &rows, .admission = undefined };
+    details.transition(&failed.conn, null, null);
+    details.returned(setup, false);
+    try std.testing.expectEqual(@as(u64, 1), rows[0].selected);
+    try std.testing.expectEqual(@as(u64, 0), rows[0].active);
+    try std.testing.expectEqual(@as(u64, 1), rows[0].connect_failures);
+    try std.testing.expectEqual(@as(u64, 1), details.timings.connect.incomplete);
+    try std.testing.expectEqual(@as(u64, 0), details.timings.prefix.samples);
     try expectIoConsistent(failed.counts);
 }
 
@@ -1110,6 +1123,7 @@ test "PROXY debt precedes partial EOF prefix across async connect, EAGAIN, parti
     try std.testing.expectEqual(@as(usize, 0), rig.io.backend.length);
     rig.conn.drive(&rig.io, &config, 2, false, &rig.counts);
     try std.testing.expectEqual(@as(usize, 0), rig.io.completions);
+    rig.now = 12;
     rig.io.backend.input = "independent reply";
     rig.io.backend.eof = true;
     rig.drive(&config, 1);
@@ -1134,6 +1148,7 @@ test "PROXY debt precedes partial EOF prefix across async connect, EAGAIN, parti
     try std.testing.expectEqual(@as(usize, 0), rig.io.backend.fins);
     rig.io.backend.max_write = 2;
     rig.io.backend.writes_left = null;
+    rig.now = 35;
     rig.drive(&config, 1);
     try std.testing.expectEqualSlices(u8, "\r\n\r\n\x00\r\nQUIT\n\x21\x11\x00\x0c\xc0\x00\x02\x09\xc6\x33\x64\x07\x12\x34\x01\xbb", rig.io.backend.output[0..28]);
     try std.testing.expectEqualSlices(u8, prefix, rig.io.backend.output[28..rig.io.backend.length]);
@@ -1143,6 +1158,18 @@ test "PROXY debt precedes partial EOF prefix across async connect, EAGAIN, parti
     try std.testing.expect(rig.conn.stage == null);
     try std.testing.expectEqual(engine.CloseReason.complete, rig.conn.reason);
     try std.testing.expectEqual(engine.State.closed, rig.conn.state);
+    const setup = observations.Setup.measure(&rig.conn, rig.now);
+    try std.testing.expectEqual(@as(u64, 1), setup.hello_ms);
+    try std.testing.expectEqual(@as(?u64, 11), setup.connect_ms);
+    try std.testing.expectEqual(@as(?u64, 23), setup.prefix_ms);
+    try std.testing.expectEqual(@as(u64, 35), setup.staging_ms);
+    // The final dispatch drained the prefix and closed both halves.
+    var rows = [_]observations.RouteStats{ .{}, .{ .selected = 1, .active = 1 } };
+    var details: observations.Details = .{ .routes = &rows, .admission = undefined, .prefix = 1 };
+    details.transition(&rig.conn, .prefix, null);
+    try std.testing.expectEqual(@as(u32, 0), details.prefix);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].active);
+    try std.testing.expectEqual(@as(u64, 1), rows[1].prefix_complete);
 }
 
 test "partial hello timeout with PROXY v2 sends its bytes once and permits later client data" {
@@ -1204,6 +1231,9 @@ test "PROXY metadata errors and header write reset close once without retry or s
         }
         try std.testing.expectEqual(engine.State.closed, rig.conn.state);
         try std.testing.expectEqual(@as(u64, 0), rig.counts.bytes_client_to_backend);
+        const setup = observations.Setup.measure(&rig.conn, rig.now);
+        try std.testing.expectEqual(fault == 3, setup.connect_ms != null);
+        try std.testing.expectEqual(fault == 3, setup.prefix_ms != null);
         rig.io = .{};
         rig.counts = .{};
         rig.init(.{});
@@ -1222,6 +1252,8 @@ test "PROXY connect and blocked prefix deadlines stay absolute with established 
     config.raw.value.fallback_proxy_protocol = 2;
     config.raw.value.connect_timeout_ms = 250;
     config.raw.value.idle_timeout_ms = 0;
+    var rows = [_]observations.RouteStats{ .{}, .{} };
+    var details: observations.Details = .{ .routes = &rows, .admission = undefined };
     for ([_]bool{ false, true }) |immediate| {
         var rig: Rig = .{};
         rig.init(.{ .name = "example.org" });
@@ -1229,7 +1261,12 @@ test "PROXY connect and blocked prefix deadlines stay absolute with established 
         rig.io.backend.blocked = true;
         rig.conn.drive(&rig.io, &config, 1, false, &rig.counts);
         try std.testing.expect(rig.conn.stage != null);
+        const phase = rig.conn.phase();
+        details.transition(&rig.conn, null, phase);
+        try std.testing.expectEqual(@as(u64, 1), rows[1].active);
         rig.conn.drive(&rig.io, &config, 251, false, &rig.counts);
+        details.transition(&rig.conn, phase, null);
+        details.returned(observations.Setup.measure(&rig.conn, 251), false);
         try std.testing.expectEqual(engine.CloseReason.timeout, rig.conn.reason);
         try std.testing.expectEqual(@as(usize, 1), rig.io.connects);
         try std.testing.expectEqual(@as(usize, 1), rig.io.proxy_queries);
@@ -1238,6 +1275,18 @@ test "PROXY connect and blocked prefix deadlines stay absolute with established 
         try std.testing.expectEqual(@as(usize, 0), rig.io.backend.length);
         try std.testing.expectEqual(@as(usize, 0), rig.io.backend.fins);
     }
+    try std.testing.expectEqual(@as(u64, 0), rows[0].selected);
+    try std.testing.expectEqual(@as(u64, 2), rows[1].selected);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].active);
+    try std.testing.expectEqual(@as(u64, 1), rows[1].connect_timeouts);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].connect_failures);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].prefix_complete);
+    try std.testing.expectEqual(@as(u64, 2), details.timings.connect.samples);
+    try std.testing.expectEqual(@as(u64, 1), details.timings.connect.incomplete);
+    try std.testing.expectEqual(@as(u64, 250), details.timings.connect.total_ms);
+    try std.testing.expectEqual(@as(u64, 250), details.timings.prefix.total_ms);
+    try std.testing.expectEqual(@as(u64, 502), details.timings.staging.total_ms);
+    try std.testing.expectEqual(@as(u64, 2), details.timings.staging.incomplete);
 }
 
 test "ENOTCONN finishes only a drained half and preserves reverse buffered data" {

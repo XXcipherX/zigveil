@@ -8,6 +8,7 @@ const Signals = @import("signals.zig").Signals;
 const logging = @import("log.zig");
 const control = @import("worker_control.zig");
 const metrics = @import("metrics.zig");
+const observations = @import("observability.zig");
 
 const Faults = struct { init_at: ?u8 = null, spawn_at: ?u8 = null, worker_at: ?u8 = null };
 
@@ -70,6 +71,7 @@ const Worker = struct {
 };
 
 pub const Runtime = struct {
+    allocator: std.mem.Allocator = undefined,
     limits: ?*const @import("per_ip.zig").Table = null,
     workers: [Config.max_workers]Worker = undefined,
     count: usize = 0,
@@ -104,6 +106,7 @@ pub const Runtime = struct {
     // environment/config test hooks and no injected branches in worker loops.
     fn start(self: *Runtime, allocator: std.mem.Allocator, config: *const Config, log: *logging.Logger, comptime faults: Faults) !void {
         std.debug.assert(config.raw.value.workers > 1 and self.count == 0);
+        self.allocator = allocator;
         self.config = config;
         self.log = log;
         try net.checkWorkerFdLimit(config.raw.value.max_connections, config.raw.value.workers);
@@ -144,6 +147,9 @@ pub const Runtime = struct {
             worker.config.raw.value.stats_interval_ms = 0;
             worker.config.raw.value.reuse_port = true;
             worker.mailbox.desired_level.store(@backingInt(log.level), .monotonic);
+            const rows = try allocator.alloc(observations.RouteStats, config.destinationCount());
+            errdefer allocator.free(rows);
+            worker.mailbox.details = .{ .admission = undefined, .routes = rows };
             worker.server = try Server.init(allocator, &worker.config, &worker.log, &worker.mailbox, self.limits);
             errdefer worker.server.deinit();
             if (faults.spawn_at) |fail| if (id == fail) return error.InjectedWorkerSpawnFailure;
@@ -200,6 +206,11 @@ pub const Runtime = struct {
                         next_stats = statsDeadline(self.log, interval, now);
                     } else if (request.periodic) self.log.periodic(now, &self.aggregate.counts);
                     if (request.explicit) {
+                        var owners: [Config.max_workers]observations.Owner = undefined;
+                        for (self.workers[0..self.count], 0..) |*worker, i| {
+                            owners[i] = .{ .active = worker.mailbox.value.counts.active, .details = &worker.mailbox.details };
+                        }
+                        observations.snapshot(self.log, self.config, owners[0..self.count]);
                         self.log.snapshot(&self.aggregate.counts);
                         if (metrics.enabled) {
                             var storage: [metrics.capacity]u8 = undefined;
@@ -220,6 +231,7 @@ pub const Runtime = struct {
                 for (self.workers[0..self.count]) |*worker| {
                     worker.mailbox.requested.store(self.epoch, .monotonic);
                     var flags = control.snapshot;
+                    if (pending.?.explicit) flags |= control.capture_details;
                     if (pending.?.level) |value| {
                         worker.mailbox.desired_level.store(@backingInt(value), .monotonic);
                         flags |= control.level;
@@ -279,6 +291,7 @@ pub const Runtime = struct {
                 if (worker.failure) |failure| self.failure_info = .{ .id = worker.id, .cause = failure };
             }
             control.combine(&self.aggregate, worker.final_value);
+            self.allocator.free(worker.mailbox.details.routes);
             net.close(worker.mailbox.fd);
         }
         self.aggregate.counts.last_other_io_errno = self.other_errno.load(.monotonic);

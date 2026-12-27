@@ -119,7 +119,7 @@ pub const Raw = struct {
     pub const jsonParse = ConfigObject(@This()).parse;
 };
 
-pub const Route = struct { name: Name, backend: Address };
+pub const Route = struct { name: Name, backend: Address, index: u16 };
 pub const Config = struct {
     pub const max_workers: u8 = 16;
     raw: std.json.Parsed(Raw),
@@ -173,7 +173,7 @@ pub const Config = struct {
         errdefer allocator.free(routes);
         for (raw.routes, 0..) |route, i| {
             const endpoint = try backend_mod.Endpoint.parse(route.backend);
-            routes[i] = .{ .name = Name.parse(route.sni) catch return error.InvalidRouteHostname, .backend = undefined };
+            routes[i] = .{ .name = Name.parse(route.sni) catch return error.InvalidRouteHostname, .backend = undefined, .index = @intCast(i) };
             for (routes[0..i]) |previous| if (previous.name.eql(&routes[i].name)) return error.DuplicateRoute;
             if (endpoint == .address) try validateTarget(listen, endpoint.address);
         }
@@ -193,6 +193,10 @@ pub const Config = struct {
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
         allocator.free(self.routes);
         self.raw.deinit();
+    }
+
+    pub fn destinationCount(self: *const Config) usize {
+        return self.routes.len + @intFromBool(self.fallback != null);
     }
 
     pub fn lookupRoute(self: *const Config, name: ?*const Name) ?*const Route {

@@ -102,7 +102,8 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | `buffer.zig` | Fixed ring indices and readable/writable spans |
 | `pool.zig` | Single-owner freelist, token generations and stale-event checks |
 | `per_ip.zig` | Optional process-wide admission table and token accounting |
-| `admission.zig` | Optional worker-local pressure state and admission spacing |
+| `admission.zig` | Worker-local occupancy, peaks and optional pacing |
+| `observability.zig` | Lifecycle timings, rejection causes, indexed route rows and explicit snapshots |
 | `linux_io.zig` | Socket/clock/address syscall boundary and diagnostics |
 | `relay_pipe.zig` | Owner-local pipe handles and callback-local borrowed debt |
 | `runtime.zig` | Multi-owner startup gate, signal coordination, snapshots, stop/join |
@@ -288,9 +289,9 @@ distinguish productive forwarding from a shortage of staging slots. Use
 actual local reservations, which also capture silent clients, slow connects
 and stalled prefixes. Changes are synchronous with slot and stage ownership.
 
-`adaptive_admission` defaults to false. With it enabled, each Server keeps a
-local stage count, reads its existing active count and precomputes the marks
-after partitioning. For each local capacity `n` use
+`adaptive_admission` defaults to false. Each Server keeps a local stage count
+and reads its existing active count. The optional gate uses those same gauges
+and marks computed after partitioning. For each local capacity `n` use
 `high = max(1, floor(7n/8))` and `low = min(high - 1, floor(3n/4))`.
 Acquiring both slots and reaching either high mark enters pressure. This
 leaves about one eighth of each pool for further work and another eighth
@@ -642,7 +643,7 @@ batches distinguish backend connect failure, connect/prefix expiry, the exhauste
 connection/handshake pool, accept and epoll pressure, socket setup, unsupported
 metadata and network I/O failure. One grouped line per severity is emitted at most
 once per second. Its counts cover all events, while `last:` describes only the most
-recent event's phase/endpoint/errno. There are no per-backend maps or growing queues.
+recent event's phase/endpoint/errno. Batch storage is independent of route count.
 Hello/idle expiry, invalid or unknown names, ECONNRESET and EPIPE remain in full
 diagnostics/debug, without automatic warnings. Other unexpected I/O errors and zero
 writes remain ERROR. No reset-count threshold escalates their severity.
@@ -663,7 +664,7 @@ The ID is the generation-tagged client token, so reused slots remain distinguish
 Route pointers refer to immutable config that outlives Server; no staged name or
 payload slice survives. No new successful recv/send/splice bookkeeping is needed.
 SIGUSR1 bypasses the verbosity threshold because it is an explicit diagnostic.
-Text totals omit zero fields; JSON retains the complete existing counter schema.
+Text totals omit zero fields. JSON retains the complete existing `stats` schema.
 
 Messages are bounded to 768 bytes and output lines to 4800. Counter groups have
 compile-time maximum-width bounds; JSON/text escaping prevents newlines and control
@@ -675,6 +676,53 @@ still stall its owner and a shared sink can stall control. debug verbosity is in
 Compose installer readiness checks an owned LISTEN socket through the container's
 host PID, rather than requiring a startup log at info. Explicit --check diagnostics
 stay visible even with log_level none; this preserves actionable preflight failures.
+
+### Lifecycle snapshots
+
+[HAProxy](https://docs.haproxy.org/3.2/management.html#9.1) pairs current
+sessions with high-water marks. [Zoxy](https://zoxy.io/docs/metrics/) relates
+slot use to capacity and reasons for shedding. [Envoy](https://www.envoyproxy.io/docs/envoy/latest/configuration/operations/overload_manager/overload_manager)
+reports overload state separately from actual shedding. These distinctions
+matter with reuseport. Each owner records exact peaks at acquisition, even
+when a connection closes on the first dispatch. Peaks never add across owners.
+The pressure deadline's presence gives the mode. Counting entries suffices
+because each owner starts in normal mode and exits alternate with entries.
+The ten rejection causes partition `rejected` independently of warning filters
+and flushes. Listener registration retries without a rejected slot are excluded.
+
+[NGINX Stream](https://nginx.org/en/docs/stream/ngx_stream_upstream_module.html#variables)
+separates upstream connect time from session duration. Zigveil measures the
+three phases that hold staging using existing monotonic dispatch samples.
+Two additional u64 timestamps per slot retain selection and staging return.
+`entered_ms` already records successful connect completion through the rest of
+the relay. The final phase distinguishes a failed dial from a zero-ms success.
+On the sole return of staging, record all reached intervals as one cohort.
+This keeps the sums of phase durations equal to the sum of holding times,
+including partial sends, failed dials and same-dispatch closes. A later DEBUG
+close uses the saved end time. No clock call or measurement enters the byte
+pump. Counts, sums and incomplete samples add across owners, maxima use max.
+The [operator guide](../README.md#reading-a-sigusr1-snapshot) defines the fields.
+
+[Traefik](https://doc.traefik.io/traefik/observability/metrics/overview/)
+tracks open connections by TCP router. Zigveil keys rows by immutable route
+index and reserves the final row for configured fallback. Even a route named
+`fallback` is distinct from `@fallback`. Untrusted names never become labels
+or keys. Comparing the previous reconciled phase with the current phase
+serves both timers and accounting. Drop also processes an unobserved selection
+or completed prefix, including immediate failure and a terminal dispatch that
+skipped intermediate phases. A reconciled relay needs no per-route byte updates.
+
+For N workers and D configured destinations (at most 1024 routes plus fallback),
+reserve `40 × D × N` bytes for five u64 fields per row, doubled when N > 1 for
+mailbox copies. The maximum row storage is 1,312,000 bytes. Other totals are
+fixed per owner. The controller allocates each copy before spawn and frees it
+after join, including partial startup. Only an explicit SNAPSHOT carries the
+detail bit. The owner copies local data before the same release publication
+as the normal counters. After all acquire loads the controller consumes that
+generation before issuing another command. Final teardown can free live rows
+without invalidating requested copies. Single-owner mode reads local data
+directly. A request takes O(N × D) work and emits at most one line per used
+destination. Periodic reporting and level changes never traverse the rows.
 
 ## Optional TCP liveness
 

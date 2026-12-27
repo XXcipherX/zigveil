@@ -198,8 +198,9 @@ without progress for over 30 seconds triggers process exit; Docker/systemd can
 then restart it. These limits are emergency bounds, not normal stop delays.
 
 INFO traffic and explicit totals are process aggregates. SIGUSR1 also emits
-`worker_stats` records identifying each owner; DEBUG lifecycle/failure records
-carry `worker`. SIGUSR2 changes every worker to the same level before announcing
+[pool occupancy](#reading-a-sigusr1-snapshot) and `worker_stats` for each
+owner. DEBUG lifecycle/failure records carry `worker`. SIGUSR2 changes every
+worker to the same level before announcing
 the change. Log writes are serialized as complete bounded lines, with no log lock
 on recv/send/splice. Slow stderr still causes logging backpressure.
 If the reader of a stderr pipe exits, failed log writes are dropped and the
@@ -684,20 +685,21 @@ they produce no routine WARN or INFO failure fields. They still close the affect
 stream when fatal and remain in their original counters. Their severity does not
 establish which application caused them. Ordinary FIN has no warning.
 
-DEBUG emits one close record instead of repeating hello/connect/relay transitions.
-It shows the configured route (or `fallback`/`unselected`), lifetime and final phase:
+DEBUG emits one close record with the configured route (or `fallback`/`unselected`),
+lifetime, setup timings and final phase
 `hello`, `connect`, `prefix`, `relay` or idle timeout `idle`. A partial hello that
 expired before selecting fallback adds `hello_timeout=true`. Logs contain lifecycle
 metadata, never payloads, ClientHello contents or client IPs.
 
 ```text
-2026-10-11T13:17:29Z DEBUG connection id=3145732 | closed | duration=42.315s | route=example.com | reason=io_error phase=relay backend=192.0.2.10:443 side=backend operation=socket_error errno=32(PIPE)
+2026-10-11T13:17:29Z DEBUG connection id=3145732 | closed | duration=42.315s | route=example.com | reason=io_error phase=relay backend=192.0.2.10:443 side=backend operation=socket_error errno=32(PIPE) | hello_ms=17 connect_ms=3 prefix_ms=0 staging_ms=20
 ```
 
-`SIGUSR1` explicitly requests cumulative totals. Text groups related counters and
-omits zeros; `json` emits the complete original `event: stats` object, including zero
-fields and exact byte counts. In JSON mode, enabled periodic/final stats also retain
-that full schema; other events have `time`, `level`, `event` and `message` fields.
+`SIGUSR1` requests [diagnostic details](#reading-a-sigusr1-snapshot) and
+cumulative totals, even at `none`. The existing text totals group related
+counters and omit zeros. JSON keeps the complete original `stats` object
+including zero fields and exact byte counts for explicit, periodic and final
+reports. Ordinary log messages retain `time`, `level`, `event` and `message`.
 
 `SIGUSR2` changes the running level in a cycle:
 `info → debug → none → error → warn → info`. It prints one confirmation even when
@@ -718,6 +720,58 @@ sudo docker compose --env-file .env -f compose.yml logs --follow
 sudo docker kill --signal=USR1 zigveil
 sudo docker kill --signal=USR2 zigveil
 ```
+
+### Reading a SIGUSR1 snapshot
+
+The following details appear only on request, before the existing totals.
+Text prints the event name and `key=value` pairs. JSON emits one object per
+line with typed fields. Select records by `event`. A snapshot can span many
+lines, especially with a large route table. Allow stderr to drain between
+requests. Counters and peaks cover the current process lifetime across log
+level changes.
+
+| Event | What to read |
+| --- | --- |
+| `pool_stats` | Each `worker`, starting at 0, reports `connections` and `handshakes` with their `peak_` and `max_` values. Staging occupancy equals `hello + connecting + prefix`. |
+| `pool_totals` | With multiple workers, total `handshakes` and `workers_under_pressure`. Process connection occupancy is already in `stats.active`. |
+| `rejection_stats` | Process totals by cause. The sum equals `stats.rejected`. |
+| `timing_stats` | One row per setup stage with `samples`, `total_ms`, `max_ms` and `incomplete`. |
+| `route_stats` | One row per configured destination selected at least once. The `route` is the canonical configured SNI or `@fallback`. |
+
+**Capacity and protection.** Compare each peak with that worker's actual
+share. Peaks can occur at different times, so adding them can overstate concurrent
+use. `adaptive` is `disabled`, `normal` or `pressure`. `pressure_entries` and
+`pressure_exits` count mode changes. Pressure can persist while an admission
+is available. A brief transition can also occur without any refusal.
+
+Compare two snapshots from the same process. Divide the increase in a cause
+by the increase in `accepted` when positive to measure the fraction of accepted
+sockets affected. `connection_capacity` and `handshake_capacity` identify
+exhausted local pools. `admission_paced` counts adaptive refusals. `ip_handshakes`,
+`ip_connections`, `ip_rate` and `ip_table_full` distinguish the three per-IP
+limits and table pressure. `socket_setup`, `metadata_failed` and `epoll_pressure`
+cover the remaining rejections. Only the first applicable cause counts.
+Admission precedes SNI inspection. A shared IP can represent many legitimate
+clients, so compare with client-side failures and NAT fan-in before tuning.
+
+**Setup time.** Each returned staging slot contributes one sample to `staging`
+and to each stage reached, including failed attempts. `hello` runs from admission
+to backend selection or early close. `connect` covers the backend dial and
+`prefix` covers sending the staged bytes including any PROXY v2 header.
+`incomplete` counts attempts that ended before the next stage or before prefix
+drain. A partial hello that proceeds to fallback reaches the dial stage.
+`staging` ends at prefix drain or early close, even for tunnels that remain
+open for hours. Monotonic event-loop timestamps include scheduling delay.
+Stages in the same dispatch can take 0 ms. DEBUG omits unreached stages.
+For an interval mean divide the change in `total_ms` by the change in `samples`
+when positive. `max_ms` is a lifetime maximum. For ongoing stalls inspect
+`pool_stats` since those slots have yet to return.
+
+**Routes.** `selected` counts decisions before dialing. `active` includes
+connecting, prefix and half-closed sessions. `connect_failures` counts setup
+and socket connect errors, `connect_timeouts` counts proxy dial deadlines and
+`prefix_complete` counts fully forwarded prefixes. Routes sharing a backend
+stay separate. A completed prefix says nothing about the later TLS outcome.
 
 ## ClientHello and security limits
 

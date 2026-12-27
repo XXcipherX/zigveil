@@ -7,6 +7,7 @@ test {
     _ = @import("pool.zig");
     _ = @import("per_ip.zig");
     _ = @import("admission.zig");
+    _ = @import("observability.zig");
     _ = @import("timers.zig");
     _ = @import("connection_test.zig");
     _ = @import("linux_io.zig");

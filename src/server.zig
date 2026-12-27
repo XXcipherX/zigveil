@@ -12,7 +12,8 @@ const relay_pipe = @import("relay_pipe.zig");
 const Signals = @import("signals.zig").Signals;
 const workers = @import("worker_control.zig");
 const Table = @import("per_ip.zig").Table;
-const Adaptive = @import("admission.zig").Adaptive;
+const Admission = @import("admission.zig").Admission;
+const observations = @import("observability.zig");
 const WatchFailure = struct { side: @import("io_result.zig").Side, errno: linux.E };
 const Slot = struct {
     conn: Connection = undefined,
@@ -20,8 +21,9 @@ const Slot = struct {
     ip_index: u32 = undefined,
     registered: [2]bool = .{ false, false },
     masks: [2]u32 = .{ 0, 0 },
-    timer_state: ?@import("connection.zig").State = null,
-    timer_prefix: bool = false,
+    // The last phase reconciled with the timer heap and lifecycle counters.
+    phase: ?logging.Phase = null,
+    stage_end_ms: u64 = undefined,
 };
 
 pub const Server = struct {
@@ -40,7 +42,7 @@ pub const Server = struct {
     signal_owner: ?Signals,
     worker_control: ?*workers.Control = null,
     limits: ?*const Table,
-    adaptive: ?Adaptive,
+    details: observations.Details,
     counts: Counters = .{},
     io: net.Io = .{},
     listener_registered: bool = true,
@@ -66,6 +68,9 @@ pub const Server = struct {
         errdefer allocator.free(relay_slab);
         const stage_slab = try allocator.alloc(u8, @as(usize, raw.max_handshakes) * Config.stageBytes(raw));
         errdefer allocator.free(stage_slab);
+        const rows = try allocator.alloc(observations.RouteStats, config.destinationCount());
+        errdefer allocator.free(rows);
+        @memset(rows, .{});
         const epoll_rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
         if (linux.errno(epoll_rc) != .SUCCESS) return error.EpollCreateFailed;
         const epoll: i32 = @intCast(epoll_rc);
@@ -94,7 +99,10 @@ pub const Server = struct {
             .signal_owner = signal_owner,
             .worker_control = mailbox,
             .limits = limits,
-            .adaptive = if (raw.adaptive_admission) Adaptive.init(raw.max_connections, raw.max_handshakes) else null,
+            .details = .{
+                .admission = Admission.init(raw.max_connections, raw.max_handshakes, raw.adaptive_admission),
+                .routes = rows,
+            },
             .io = io,
         };
     }
@@ -111,6 +119,7 @@ pub const Server = struct {
         self.allocator.free(self.slots);
         self.allocator.free(self.relay_slab);
         self.allocator.free(self.stage_slab);
+        self.allocator.free(self.details.routes);
     }
 
     pub fn run(self: *Server) !void {
@@ -238,7 +247,10 @@ pub const Server = struct {
             return;
         }
         if (flags & workers.level != 0) self.log.setLevel(@fromBackingInt(mailbox.desired_level.load(.monotonic)), now, &self.counts, false);
-        if (flags & workers.snapshot != 0) try mailbox.publish(self.counts, self.io.metrics);
+        if (flags & workers.snapshot != 0) {
+            if (flags & workers.capture_details != 0) self.details.copyTo(&mailbox.details);
+            try mailbox.publish(self.counts, self.io.metrics);
+        }
     }
 
     pub fn stop(self: *Server) !void {
@@ -273,6 +285,7 @@ pub const Server = struct {
 
     fn reject(self: *Server, fd: i32, reason: logging.Warning, errno: ?linux.E) void {
         self.counts.rejected +%= 1;
+        self.details.reject(reason);
         self.log.warning(reason, .{ .phase = .accept, .side = if (errno != null) .client else null, .errno = errno });
         self.io.metrics.add("close", 1);
         net.close(fd);
@@ -301,11 +314,9 @@ pub const Server = struct {
                 net.close(fd);
                 return err;
             };
-            if (self.adaptive) |*gate| {
-                if (gate.limited(now)) {
-                    self.reject(fd, .admission_paced, null);
-                    continue;
-                }
+            if (self.details.admission.limited(now)) {
+                self.reject(fd, .admission_paced, null);
+                continue;
             }
             var ip_index: u32 = undefined;
             if (self.limits) |table| {
@@ -340,7 +351,7 @@ pub const Server = struct {
                 .ip_index = ip_index,
             };
             self.counts.active += 1;
-            if (self.adaptive) |*gate| gate.acquired(self.counts.active, now);
+            self.details.admission.acquired(self.counts.active, now);
             // Start immediately; already-arrived hello bytes need no extra turn.
             self.slots[index].conn.drive(&self.io, self.config, now, false, &self.counts);
             try self.reconcile(index);
@@ -360,15 +371,17 @@ pub const Server = struct {
         }
         if (slot.conn.stage == null) if (slot.staging) |staging| {
             self.stages.release(staging);
-            if (self.adaptive) |*gate| gate.released(self.counts.active, true);
+            slot.stage_end_ms = self.now_ms;
+            self.details.returned(observations.Setup.measure(&slot.conn, self.now_ms), true);
+            self.details.admission.released(self.counts.active, true);
             if (self.limits) |table| table.release(slot.ip_index, .staging);
             slot.staging = null;
         };
-        const prefix = slot.conn.stage != null;
-        if (slot.timer_state == null or slot.timer_state.? != slot.conn.state or slot.timer_prefix != prefix) {
+        const phase = slot.conn.phase();
+        if (slot.phase != phase) {
+            self.details.transition(&slot.conn, slot.phase, phase);
             self.timers.set(index, slot.conn.deadline(self.config.raw.value));
-            slot.timer_state = slot.conn.state;
-            slot.timer_prefix = prefix;
+            slot.phase = phase;
         }
         for (0..2) |role| {
             const backend = role == 1;
@@ -394,6 +407,7 @@ pub const Server = struct {
                     // Preserve fatal errors for invalid registrations and failed MODs.
                     if (op != linux.EPOLL.CTL_ADD or (status != .NOSPC and status != .NOMEM)) return error.EpollControlFailed;
                     self.counts.rejected +%= 1;
+                    self.details.reject(.epoll_pressure);
                     slot.conn.close(.epoll_pressure);
                     self.drop(index, .{ .side = if (backend) .backend else .client, .errno = status });
                     return self.pauseAdmission(self.now_ms);
@@ -407,6 +421,12 @@ pub const Server = struct {
     fn drop(self: *Server, index: u32, watch_failure: ?WatchFailure) void {
         const slot = &self.slots[index];
         if (slot.conn.state != .closed) slot.conn.close(.stopping);
+        self.details.transition(&slot.conn, slot.phase, null);
+        if (slot.staging != null) {
+            // A prefix can drain and the stream close in the same dispatch.
+            slot.stage_end_ms = self.now_ms;
+            self.details.returned(observations.Setup.measure(&slot.conn, self.now_ms), slot.conn.stage == null);
+        }
         var context: logging.Context = .{
             .phase = slot.conn.closed_phase,
             .backend = if (slot.conn.route) |route| route.backend else if (slot.conn.fallback) self.config.fallback else null,
@@ -434,7 +454,10 @@ pub const Server = struct {
                 .prefix => self.log.warning(.prefix_timeouts, context),
                 else => {}, // Hello and ordinary idle expiry are diagnostic data.
             },
-            .proxy_metadata_failed => self.log.warning(.metadata_failed, context),
+            .proxy_metadata_failed => {
+                self.details.reject(.metadata_failed);
+                self.log.warning(.metadata_failed, context);
+            },
             else => {},
         }
         if (self.log.enabled(.debug)) {
@@ -446,6 +469,7 @@ pub const Server = struct {
                 .context = context,
                 .zero_write = zero_write,
                 .hello_timeout = slot.conn.hello_timeout,
+                .setup = observations.Setup.measure(&slot.conn, slot.stage_end_ms),
             });
         }
         self.timers.set(index, null);
@@ -461,7 +485,7 @@ pub const Server = struct {
         if (self.limits) |table| table.release(slot.ip_index, if (slot.staging != null) .both else .connection);
         self.pool.release(index);
         self.counts.active -= 1;
-        if (self.adaptive) |*gate| gate.released(self.counts.active, slot.staging != null);
+        self.details.admission.released(self.counts.active, slot.staging != null);
         self.counts.closed +%= 1;
     }
 
@@ -477,6 +501,7 @@ pub const Server = struct {
                 else => return error.SignalReadFailed,
             }
             if (info.signo == @backingInt(linux.SIG.USR1)) {
+                observations.snapshot(self.log, self.config, &.{.{ .active = self.counts.active, .details = &self.details }});
                 self.log.snapshot(&self.counts);
                 if (metrics.enabled) {
                     var storage: [metrics.capacity]u8 = undefined;
@@ -590,8 +615,9 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     try std.testing.expectEqual(@as(usize, 0), clients.recv(second.fd, &byte).ok);
     if (metrics.enabled) try std.testing.expectEqual(@as(u64, 1), server.io.metrics.get("close"));
     // Both reservations from the failed setup must already be available.
-    try std.testing.expectEqual(@as(u32, 1), server.adaptive.?.staged);
-    try std.testing.expect(server.adaptive.?.next_ms == null);
+    try std.testing.expectEqual(@as(u32, 1), server.details.admission.staged);
+    try std.testing.expect(server.details.admission.next_ms == null);
+    try std.testing.expectEqual(@as(u64, 1), server.details.rejections.socket_setup);
     const claim = table.admit(endpoint, server.now_ms).admitted;
     try std.testing.expectEqual(logging.Warning.ip_connections, table.admit(endpoint, server.now_ms).rejected);
     table.release(claim, .both);
@@ -653,7 +679,8 @@ test "epoll watch exhaustion drops only the affected slot and retries listener r
     try std.testing.expect(server.pool.resolve(stale) == null);
     try std.testing.expectEqual(indices[0], server.pool.resolve(survivor).?);
     try std.testing.expectEqual(staging, server.stages.free);
-    try std.testing.expectEqual(@as(u32, 1), server.adaptive.?.staged);
+    try std.testing.expectEqual(@as(u32, 1), server.details.admission.staged);
+    try std.testing.expectEqual(@as(u64, 1), server.details.rejections.epoll_pressure);
     table.release(table.admit(endpoint, 10).admitted, .both);
     try std.testing.expectEqual(@as(usize, 1), server.timers.len);
     for ([_]i32{ client, pair[0] }) |fd| try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
@@ -711,7 +738,7 @@ test "stop signals close the listener once and release every connection phase" {
         };
         server.counts.accepted += 1;
         server.counts.active += 1;
-        server.adaptive.?.acquired(server.counts.active, 0);
+        server.details.admission.acquired(server.counts.active, 0);
         if (phase != .hello) {
             try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &pair)));
             backends[at] = pair[0];
@@ -788,8 +815,15 @@ test "stop signals close the listener once and release every connection phase" {
         if (backend >= 0) try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(backend, linux.F.GETFD, 0)));
     }
     for (server.stages.entries) |entry| try std.testing.expect(!entry.used);
-    try std.testing.expectEqual(@as(u32, 0), server.adaptive.?.staged);
-    try std.testing.expect(server.adaptive.?.next_ms == null);
+    try std.testing.expectEqual(@as(u32, 0), server.details.admission.staged);
+    try std.testing.expect(server.details.admission.next_ms == null);
+    try std.testing.expectEqual(@as(u32, 0), server.details.connecting);
+    try std.testing.expectEqual(@as(u32, 0), server.details.prefix);
+    try std.testing.expectEqual(@as(u64, 4), server.details.timings.staging.samples);
+    try std.testing.expectEqual(@as(u64, 3), server.details.timings.staging.incomplete);
+    try std.testing.expectEqual(@as(u64, 3), server.details.routes[0].selected);
+    try std.testing.expectEqual(@as(u64, 0), server.details.routes[0].active);
+    try std.testing.expectEqual(@as(u64, 1), server.details.routes[0].prefix_complete);
     var claims: [4]u32 = undefined;
     for (&claims) |*claim| claim.* = table.admit(config.listen, 1).admitted;
     for (claims) |claim| table.release(claim, .both);

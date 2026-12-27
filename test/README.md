@@ -54,6 +54,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Error dimensions | Exact errno through production read/write/shutdown/SO_ERROR paths; both socket roles, unknown errno, zero writes, aggregate consistency and no double count |
 | Stats bounds | Maximum-width u64 values produce complete JSON within the fixed 4096-byte buffer |
 | Startup banner | Disabled and independent per-IP limits, singular counts, effective burst and nominal adaptive thresholds |
+| Lifecycle observations | Partial sends and async connect with deterministic timestamps, unreached stages, maxima, isolated mailbox copies, same-dispatch closes and bounded text/JSON |
 | Logging | Severity filtering, fixed one-second failure batches, cumulative traffic and actual elapsed rates, idle suppression, control/JSON escaping and maximum-width context/units |
 | Shared kernel queues | Exact prefix ordering, empty borrow/return, slow writes and ring spills, uneven reads at fairness boundaries, source EAGAIN and page pressure, both FIN orders, RST/EPIPE/ENOTCONN, allocation failure, reuse and small/large phase transitions |
 | Time | Hello/connect/prefix/idle expiry and disabled established idle |
@@ -86,6 +87,14 @@ banner, process-wide limits, silence at `none` and unchanged JSON `started`
 events with protection enabled. Docker smoke checks the default banner and
 restarts the same container with both controls enabled.
 
+The JSON socket harness checks each explicit generation against process totals.
+It reconciles route selections, active slots, connect failures, rejection causes,
+returned staging slots, prefix completions and the sum of phase durations.
+Tests distinguish configured SNI `fallback` from `@fallback` on the same
+endpoint, suppress raw unknown names, verify DEBUG timing fields and exercise
+peak occupancy and pressure transitions at uneven worker capacities. Muted
+snapshots retain IP and pacing refusal causes across workers and log levels.
+
 Live logging tests check compact cumulative text, rates, explicit grouped totals,
 quiet established idle connections, warning bursts with backend/errno context and
 exhausted-pool identification, info/warn/error/none filtering, the SIGUSR2 cycle,
@@ -101,8 +110,9 @@ active=0, consistent counters and DEBUG stopping records. Empty-listener SIGTERM
 and immediate reuse of the old port are checked separately. These tests run for
 both shared-splice and buffered binaries through the existing CI matrix. Native
 Docker smoke also stops an open relay through the PID 1 entrypoint with a generous
-ten-second bound, then restarts the container and forwards on the same port. The
-success path adds no shutdown sleep; watchdog limits remain unchanged.
+ten-second bound, then restarts the container on the same port with two workers.
+It requests SIGUSR1 at warn, checks both pools and one active route, then sends
+more bytes on that same stream. The shutdown watchdog limits remain unchanged.
 
 Controlled client and backend RST tests use zero SO_LINGER after an echoed prefix.
 The daemon is stopped temporarily with SIGSTOP while RST is queued, then resumed:

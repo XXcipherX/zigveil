@@ -134,6 +134,20 @@ def smoke(image, expected_revision, expected_target, expected_mode):
                 wire = hello()
                 client.sendall(wire)
                 assert exact(client, len(wire)) == wire
+                command("docker", "kill", "--signal=USR1", name)
+                deadline = time.monotonic() + 5
+                while True:
+                    logs = command("docker", "logs", name)
+                    history = logs.stdout + logs.stderr
+                    if "worker=1 active=" in history:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"incomplete SIGUSR1 snapshot: {history}")
+                    time.sleep(.1)
+                assert history.count("pool_stats worker=") == 2, history
+                assert "route_stats route=example.com selected=1 active=1" in history, history
+                client.sendall(b"still live")
+                assert exact(client, 10) == b"still live"
             # docker top uses host tools; the scratch image still has no shell
             # or process inspector. One process must own its serving threads.
             processes = command("docker", "top", name, "-eo", "pid,comm").stdout.splitlines()

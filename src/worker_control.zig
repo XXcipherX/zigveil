@@ -10,6 +10,7 @@ pub const start: u32 = 1;
 pub const stop: u32 = 2;
 pub const snapshot: u32 = 4;
 pub const level: u32 = 8;
+pub const capture_details: u32 = 16;
 pub const health_timeout_ms: u64 = 30000;
 
 pub const Snapshot = struct {
@@ -28,6 +29,9 @@ pub const Control = struct {
     // Only the owner writes; the controller reads after published.acquire.
     // No second request may be sent until the previous snapshot is consumed.
     value: Snapshot = .{},
+    // Same generation as value, populated only for explicit SIGUSR1 requests.
+    // Route storage belongs to the controller and outlives the serving loop.
+    details: @import("observability.zig").Details = undefined,
 
     pub fn request(self: *Control, flags: u32) !void {
         _ = self.commands.fetchOr(flags, .release);

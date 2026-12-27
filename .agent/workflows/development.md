@@ -92,6 +92,13 @@ with and without IP limits. Check the new settings in Docker logs after
 restarting with multiple workers. Check the single leading blank line, rounded
 buffer reservation and exact `--check` bytes. Match the binary's revision,
 CPU profile and optimization mode to the checkout and image matrix.
+Lifecycle changes cover same-dispatch close, partial prefix writes, metadata
+failure, asynchronous connect and distinct deadline phases. Check that returned
+stages equal `closed + active - handshakes` and that rejection causes sum to
+`rejected`. Exercise SIGUSR1 at none, repeated mailbox generations, uneven
+shares and canonical route names including a literal `fallback`. Verify
+peak preservation after drops, maximum-width output and the original JSON
+counter schema. Keep diagnostic-only builds and ordinary builds in the matrix.
 Shutdown changes cover SIGTERM/SIGINT with live connections and an empty listener,
 repeated signals, all four connection phases, timer/pool/fd cleanup, retained
 forwarded-byte counters/final logs and reuse of the listener port. Check shared

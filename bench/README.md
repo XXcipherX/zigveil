@@ -36,6 +36,14 @@ Zig 0.17.1. Match baseline/candidate configuration to isolate the code change.
 Revision comparisons use one CPU profile for the candidate, baseline and
 diagnostic build. Metadata and the job summary record the actual profiles.
 
+When measuring lifecycle accounting, include `churn` for setup and teardown
+cost and persistent bulk and latency cases for steady forwarding. The harness
+uses `log_level=none` and still requests SIGUSR1 at the measurement boundaries.
+Ordinary builds emit lifecycle details before the existing counter records.
+The harness selects `stats` and `worker_stats` by event, so the same reader
+works with older baselines. Snapshot formatting is inside the CPU brackets.
+These trials do not measure continuous DEBUG logging or large route dumps.
+
 ### Worker scaling and CPU profiles
 
 Use the existing workflow inputs. These two experiments select their own variants.

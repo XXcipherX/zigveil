@@ -125,4 +125,7 @@ with remainders. Multi-worker listeners enable reuseport internally. Readiness
 still uses socket ownership of the single process, independent of verbosity.
 The installer preserves the user's workers value with the rest of the JSON.
 Use the existing pull/recreate/restart workflow; no replicas or supervisor.
-Check the controller's startup worker count and SIGUSR1 worker_stats after restart.
+Check the controller's startup worker count after restart. Request SIGUSR1
+and match `worker_stats` with `pool_stats` for each owner. Verify the local
+limits sum to the configured process totals. Size log transport for up to one
+additional `route_stats` record per used destination on each explicit request.

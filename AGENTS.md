@@ -77,6 +77,14 @@ Read the relevant project guides before changing behavior:
     connection/staging shares and post-transition occupancy. Check hard capacity,
     pacing, then per-IP limits. Advance pacing only on successful reservations.
     Never evict, shorten deadlines or change forwarding for existing connections.
+22. Lifecycle details are cumulative at every verbosity. Emit them only on
+    SIGUSR1, with setup times also on the existing DEBUG close. Reuse dispatch
+    timestamps and count each staging return and rejection cause exactly once.
+    Keep peaks local, route keys limited to configured indices and fallback,
+    and requested route copies alive through join. Preserve the existing
+    `stats`, `worker_stats` and optional `dataplane` records. No slot scans,
+    payload counters, shared log locks or clock reads on behalf of diagnostics
+    in the relay pump.
 
 ## Change discipline
 

@@ -58,7 +58,8 @@ An index is valid only for a still-pinned dimension. Rate-only and released
 dimensions must skip dereferencing it. Preserve full-key comparisons, bounded
 search and unexpired debt. See [per-IP accounting](../../../docs/DESIGN.md#per-ip-accounting).
 
-`admission.Adaptive` belongs to one Server and uses the partitioned C/H.
+`admission.Admission` belongs to one Server and uses the partitioned C/H.
+Maintain the stage gauge and both peaks even with pacing disabled.
 An optional next-admission timestamp represents normal (absent) or pressure
 (present, even after expiry). Enter at either high mark on acquisition. Leave
 at both low marks on release. Count staging through prefix drain. Pass the
@@ -199,6 +200,21 @@ Acceptance time and config-owned route pointers are lifecycle metadata; the loop
 existing timestamp supplies close lifetime. Fatal connect/I/O errno is retained by
 value for that close record without another probe or successful-I/O work.
 All formatting is bounded and occurs after filtering; stderr writes may block.
+
+`observability.zig` owns the [lifecycle snapshot contract](../../../docs/DESIGN.md#lifecycle-snapshots).
+Update route rows on reconciled phase changes and drop. A dispatch can select,
+fail or drain and close without an intervening reconcile. Use the same previous
+phase for timers and accounting. Treat pending connects and prefixes as live
+stages. Record durations once on staging return and retain the end timestamp
+for DEBUG. Count refusals regardless of log level, including metadata and
+epoll failures after reservation. A listener retry consumes no slot.
+
+The explicit control bit adds details to the existing snapshot generation.
+Keep live rows in Server and requested copies in controller-owned memory
+through joins. Acquire all published generations before reading. Sum only
+additive fields, take maxima for elapsed times and never combine pool peaks.
+Do not copy route arrays on periodic or level requests. Keep route labels
+canonical and configuration-owned, with `@fallback` as the reserved label.
 
 SIGTERM/SIGINT set an immediate stop request, unregister/close the listener once
 before logging the stop and leaving event dispatch. Do not drive further cached
