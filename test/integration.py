@@ -955,28 +955,31 @@ class Integration(unittest.TestCase):
                 client.sendall(wire)
                 client.shutdown(socket.SHUT_WR)
                 self.assertEqual(wire, all_bytes(client))
-            proxy.wait_for(lambda: "stats | active=0 | avg(" in proxy.logs())
+            proxy.wait_for(lambda: "Active 0 | New 1/" in proxy.logs())
             logs = proxy.logs()
-            self.assertRegex(logs, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ INFO  stats \| active=0 \| avg\([\d.]+s\): up=[\d.]+[KMGTPE]?i?B/s down=[\d.]+[KMGTPE]?i?B/s \| total: up=2\.\d\dKiB down=2\.\d\dKiB")
+            self.assertRegex(logs, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ INFO  Active 0 \| New 1/\d+s \| "
+                             r"↑ [\d.]+ [KMGTPE]?i?B/s  ↓ [\d.]+ [KMGTPE]?i?B/s \| Total ↑ 2\.\d\d KiB  ↓ 2\.\d\d KiB")
             self.assertNotIn("accepted=", logs)
             self.assertNotIn("routed=", logs)
             self.assertNotIn("closed=", logs)
             self.assertNotIn('{"event"', logs)
             self.assertNotIn("DEBUG", logs)
             self.assertNotIn("io_errors=0", logs)
-            self.assertNotIn("pool_stats", logs)
+            self.assertNotIn("Zigveil Statistics", logs)
             old = len(logs)
             old_diagnostics = len([e for e in proxy.events() if e.get("event") == "dataplane"])
             proxy.process.send_signal(signal.SIGUSR1)
-            proxy.wait_for(lambda: "socket summary io_errors=0 resets_and_pipes=0 remaining=0\n" in proxy.logs()[old:] and
+            proxy.wait_for(lambda: "└─ Other I/O errors  0\n" in proxy.logs()[old:] and
                            (not DIAGNOSTICS or len([e for e in proxy.events() if e.get("event") == "dataplane"]) > old_diagnostics))
-            self.assertIn("totals active=0 accepted=1 routed=1 closed=1", proxy.logs()[old:])
-            self.assertIn("traffic | total: up=", proxy.logs()[old:])
-            self.assertNotIn(" disconnects ", proxy.logs()[old:])
-            self.assertNotIn("remaining causes", proxy.logs()[old:])
-            self.assertIn("pool_stats worker=0 connections=0 peak_connections=1 max_connections=32", proxy.logs()[old:])
-            self.assertIn("timing_stats stage=staging samples=1", proxy.logs()[old:])
-            self.assertIn("route_stats route=example.com selected=1 active=0", proxy.logs()[old:])
+            report = proxy.logs()[old:]
+            self.assertIn("┌─ Zigveil Statistics", report)
+            self.assertIn("Accepted     1    Routed  1    Closed  1", report)
+            self.assertIn("Traffic      ↑ 2.", report)
+            self.assertNotIn("Disconnects", report)
+            self.assertNotIn("pool_stats", report)
+            self.assertRegex(report, r"W0 +0 +1 +32 +0 +1 +16 +1 +0\n")
+            self.assertRegex(report, r"Staging +\d+\.\d\d +\d+ +1 +0\n")
+            self.assertRegex(report, r"│ +1 +0 +0 +0 +1 +example\.com\n")
             # Idle timer ticks must not repeat the same totals or status line.
             stable = proxy.logs()
             time.sleep(1.3)
@@ -986,9 +989,9 @@ class Integration(unittest.TestCase):
                 client.sendall(wire)
                 self.assertEqual(wire, exact(client, len(wire)))
                 hundredths = 2 * len(wire) * 100 // 1024
-                total = f"{hundredths // 100}.{hundredths % 100:02d}KiB"
-                proxy.wait_for(lambda: any("stats | active=1 | avg(" in line and
-                                          f"total: up={total} down={total}\n" in line
+                total = f"{hundredths // 100}.{hundredths % 100:02d} KiB"
+                proxy.wait_for(lambda: any("Active 1 | New " in line and
+                                          f"Total ↑ {total}  ↓ {total}\n" in line
                                           for line in proxy.logs()[len(stable):].splitlines(keepends=True)))
                 live = proxy.logs()
                 time.sleep(1.3)
@@ -1010,12 +1013,12 @@ class Integration(unittest.TestCase):
                         client.sendall(hello())
                         self.assert_closed(client)
                 if level in ("info", "warn"):
-                    proxy.wait_for(lambda: "WARN  warnings | connect_failures=5" in proxy.logs())
+                    proxy.wait_for(lambda: "WARN  Connect failures 5" in proxy.logs())
                     stable = proxy.logs()
-                    self.assertIn(f"last: cause=connect_failures phase=connect backend={backend} errno=111(CONNREFUSED)", stable)
+                    self.assertIn(f"last connect {backend} · ECONNREFUSED (111)", stable)
                     time.sleep(1.1)
                     self.assertEqual(stable, proxy.logs())
-                    self.assertEqual(1, stable.count("WARN  warnings |"))
+                    self.assertEqual(1, stable.count("WARN  Connect failures"))
                 else:
                     time.sleep(1.3)
                     self.assertEqual(startup, proxy.logs())
@@ -1047,6 +1050,42 @@ class Integration(unittest.TestCase):
             proxy.process.send_signal(signal.SIGTERM)
             proxy.process.wait(timeout=5)
             self.assertNotIn('"event":"stopped"', proxy.logs())
+
+    def test_text_report_tracks_both_deadlines_across_level_change(self):
+        with Origin() as origin, Daemon(
+                origin.address, fallback=origin.address, log_format="text", log_level="debug",
+                max_connections=17, max_handshakes=9, hello_timeout_ms=250, idle_timeout_ms=250) as proxy:
+            with proxy.connect() as client:
+                wire = hello()[:10]
+                client.sendall(wire)
+                self.assertEqual(wire, exact(client, len(wire)))
+                self.assert_closed(client)
+            proxy.wait_for(lambda: "hello timeout → fallback" in proxy.logs())
+            closes = [line for line in proxy.logs().splitlines() if " DEBUG " in line]
+            self.assertEqual(1, len(closes))
+            self.assertRegex(closes[0], r"#\d+ \| @fallback \| [\d.]+s \| timeout · idle ")
+            self.assertRegex(closes[0], r"hello \d+ms connect \d+ms prefix \d+ms staging \d+ms$")
+            proxy.process.send_signal(signal.SIGUSR2)
+            proxy.wait_for(lambda: "log level changed to none" in proxy.logs())
+            with proxy.connect() as client:
+                self.assert_closed(client)
+            old = len(proxy.logs())
+            proxy.process.send_signal(signal.SIGUSR1)
+            proxy.wait_for(lambda: "└─ Other I/O errors  0\n" in proxy.logs()[old:])
+            report = proxy.logs()[old:]
+            workers = proxy.config.get("workers", 1)
+            self.assertEqual(1, report.count("┌─ Zigveil Statistics"))
+            self.assertIn("Accepted     2    Routed  1    Closed  2", report)
+            self.assertIn("Fallback     1 (100.00%)", report)
+            self.assertIn("├─ Timeouts     3\n", report)
+            self.assertIn("Hello        Empty 1 · Partial 1", report)
+            self.assertIn("Connect      0    Prefix  0    Idle  1", report)
+            self.assertRegex(report, r"│ +1 +0 +0 +0 +1 +@fallback\n")
+            rows = re.findall(r"│  W(\d+) +0 +\d+ +(\d+) +0 +\d+ +(\d+) +(\d+) +0\n", report)
+            self.assertEqual(workers, len(rows), report)
+            self.assertEqual([17, 9, 2], [sum(int(row[i]) for row in rows) for i in (1, 2, 3)])
+            self.assertNotIn(" DEBUG ", report)
+            self.assertNotIn(" WARN ", proxy.logs())
 
     def test_hello_and_idle_deadlines_are_quiet_but_remain_in_diagnostics(self):
         for level in ("info", "debug"):

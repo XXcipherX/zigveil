@@ -17,15 +17,13 @@ a real TLS connection. Save both configs for rollback. Older binaries reject the
 even at 0. Check the extra 52 bytes per staging slot when enabling PROXY v2
 for the first time.
 
-SIGUSR1 now includes typed `pool_stats`, multi-worker `pool_totals`,
-`rejection_stats`, `timing_stats` and sparse `route_stats` before the original
-totals. Check strict event allowlists and text parsers. Select the `stats`
-event for the original JSON counters. DEBUG closes gain timing fields.
-Allow the new `socket_summary`, `client_disconnects` and `backend_disconnects`
-JSON events before `stats` on SIGUSR1. Text filters matching `socket causes`
-should read `socket summary`, `client disconnects`, `backend disconnects` and
-`remaining causes`. The original `io_errors` still includes resets and broken
-pipes. Take new baselines after restart because counters and peaks start over.
+Text log filters need updating for `Active` and `New` summaries, grouped
+warnings, compact DEBUG closes and the multiline SIGUSR1 report. Look for
+`Zigveil Statistics` through `Other I/O errors`. Worker rows replace separate
+text `worker_stats` messages. Checks that need the full typed counter set
+should use `"log_format": "json"`. JSON events, fields and message formats
+remain unchanged. The deadline breakdown and formatted means appear only in
+text. Take new baselines after restart because counters and peaks start over.
 
 Omitted `per_ip` keeps all source limits off. Older binaries reject this new
 key, even with zero limits. Retain the old JSON for rollback. A restart resets

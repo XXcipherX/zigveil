@@ -99,11 +99,16 @@ snapshots retain IP and pacing refusal causes across workers and log levels.
 For each SIGUSR1 the harness also reconciles both disconnect rows to the errno totals,
 the remaining six causes to `remaining` and worker I/O totals to `stats.io_errors`.
 
-Live logging tests check compact cumulative text, rates, explicit grouped totals,
+Live logging tests check new accepts, compact cumulative text, rates, explicit reports,
 quiet established idle connections, warning bursts with backend/errno context and
 exhausted-pool identification, info/warn/error/none filtering, the SIGUSR2 cycle,
 snapshots while muted, hello/idle expiry severity and one DEBUG close with lifetime,
 configured route and precise RST details without payload leakage or changed accounting.
+Single and multiple workers exercise one partial hello that reaches fallback
+and later expires idle, plus a silent client at `none`. Check the three deadline
+events against two connections. Unit tests cover the no-fallback case, a
+second connect deadline, prefix expiry, uptime and wrapping accept deltas,
+zero denominators, maximum-width ratios and 1024 long rows across bounded writes.
 Invalid logging settings fail before bind. Readiness checks an owned socket without probe
 traffic and works independently of INFO output. Single-owner readiness and worker
 listener counts share the same PID/port-filtered LISTEN inode iterator.
@@ -116,7 +121,7 @@ both shared-splice and buffered binaries through the existing CI matrix. Native
 Docker smoke also stops an open relay through the PID 1 entrypoint with a generous
 ten-second bound, then restarts the container on the same port with two workers.
 It requests SIGUSR1 at warn, checks both pools, one active route and a clean
-socket summary, then sends more bytes on that same stream. The shutdown
+I/O footer, then sends more bytes on that same stream. The shutdown
 watchdog limits remain unchanged.
 
 Controlled client and backend RST tests use zero SO_LINGER after an echoed prefix.

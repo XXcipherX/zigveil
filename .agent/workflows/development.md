@@ -79,7 +79,7 @@ Adaptive relay changes cover asymmetric bulk/short traffic in both orientations,
 independent activation/deactivation/reactivation, simultaneous bulk, partial I/O,
 pipe reclamation and both FIN halves. Preserve memory layout and compile-out in
 buffered builds; operation-count regressions do not establish measured speedups.
-Logging changes verify live levels, SIGUSR1/USR2, cumulative traffic, actual elapsed
+Logging changes verify live levels, SIGUSR1/USR2, wrapping accepts, cumulative traffic, actual elapsed
 rate windows, idle suppression with active connections, fixed failure batches and
 their last-event context, bounded escaping/units and unchanged JSON counters.
 Cover hello/idle versus connect/prefix severity and one DEBUG close with lifetime,
@@ -88,6 +88,11 @@ Check the socket split with both real RST directions, artificial EPIPE on
 both destinations, zero writes, mixed owners and wrapping totals. Reconcile
 each disconnect cause to `stats` and all six other causes to `remaining`.
 Keep rejecting benchmark trials with any `io_errors`.
+Exercise the text report with one and multiple workers, muted logging and
+uneven shares. Verify uptime across level changes, a no-traffic accept,
+zero-sample means, full-length names across multiple writes and a partial
+hello that selects fallback before a second timeout. Keep JSON consumers
+and Docker smoke expectations aligned with their respective output modes.
 Keep daemon readiness independent of log verbosity. Cover one text banner at
 error/warn/info/debug, silence at none, no replay on level change and unchanged
 JSON startup filtering in both worker modes. Cover disabled, rate-only and

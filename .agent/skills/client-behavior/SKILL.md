@@ -70,8 +70,12 @@ not real protocol interoperability. Current tests additionally complete real TLS
 through an IPv6 backend and through PROXY v2-consuming SNI and default backends. These
 tests do not imply compatibility with every client. Classification counters can
 describe input that was successfully forwarded; use fallback_routed alongside them.
-In `route_stats`, `prefix_complete` means the proxy sent the full initial debt.
+In `route_stats`, `prefix_complete` (text `Prefix sent`) means the proxy sent the full initial debt.
 Only the endpoints can confirm a successful TLS or application handshake.
+An empty hello timeout closes without a backend. Partial expiry can select
+fallback, then the same stream can time out again. The text `Timeouts` table
+counts deadlines. Its partial count also appears under Routing with fallback.
+Neither a partial deadline nor a missing name alone identifies a client's intent.
 An IP or pacing refusal occurs before a route is known. Compare changes in
 `rejection_stats` with controlled client outcomes, especially behind CGNAT.
 Never infer the identity or intent of a rejected client from these counters.

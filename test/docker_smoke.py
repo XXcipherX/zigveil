@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -139,14 +140,18 @@ def smoke(image, expected_revision, expected_target, expected_mode):
                 while True:
                     logs = command("docker", "logs", name)
                     history = logs.stdout + logs.stderr
-                    if "worker=1 active=" in history:
+                    if "└─ Other I/O errors  0" in history:
                         break
                     if time.monotonic() >= deadline:
                         raise AssertionError(f"incomplete SIGUSR1 snapshot: {history}")
                     time.sleep(.1)
-                assert history.count("pool_stats worker=") == 2, history
-                assert "route_stats route=example.com selected=1 active=1" in history, history
-                assert history.count("socket summary io_errors=0 resets_and_pipes=0 remaining=0") == 1, history
+                assert history.count("┌─ Zigveil Statistics") == 1, history
+                report = history.split("┌─ Zigveil Statistics", 1)[1]
+                assert report.count("├─ Admission\n") == 1, report
+                assert re.findall(r"│  W(\d+) +\d+", report) == ["0", "1"], report
+                assert re.search(r"│ +1 +1 +0 +0 +1 +example\.com\n", report), report
+                # With two slots per owner the high mark is one, the low mark zero.
+                assert "Adaptive     1 / 2 workers under pressure" in report, report
                 client.sendall(b"still live")
                 assert exact(client, 10) == b"still live"
             # docker top uses host tools; the scratch image still has no shell
@@ -160,14 +165,18 @@ def smoke(image, expected_revision, expected_target, expected_mode):
             assert path.read_bytes() == before
             logs = command("docker", "logs", name)
             history = logs.stdout + logs.stderr
-            assert history.count(f"┌─ Zigveil {release} ─────────────────────────── {revision}\n") == 2, history
+            # Docker keeps both starts. The SIGUSR1 report also has an Admission section.
+            heading = f"┌─ Zigveil {release} ─────────────────────────── {revision}\n"
+            assert history.count(heading) == 2, history
+            first, second = [part.split("└─ Logging", 1)[0] for part in history.split(heading)[1:]]
             modes = (expected_mode,) if expected_mode else ("fast", "safe")
             assert any(history.count(f"Target       {target} · {mode}\n") == 2 for mode in modes), history
-            assert "Workers      1\n" in history and "Workers      2\n" in history, history
-            assert history.count("├─ Admission\n") == 2, history
-            assert "Per-IP       disabled\n" in history and "Adaptive     disabled\n" in history, history
-            assert "Per-IP       2 handshakes · 4 connections\n" in history, history
-            assert "Rate         20/s · burst 20\n" in history and "Adaptive     enabled · 87.5% / 75%\n" in history, history
+            for workers, banner in enumerate((first, second), 1):
+                assert f"Workers      {workers}\n" in banner, banner
+                assert banner.count("├─ Admission\n") == 1, banner
+            assert "Per-IP       disabled\n" in first and "Adaptive     disabled\n" in first, first
+            assert "Per-IP       2 handshakes · 4 connections\n" in second, second
+            assert "Rate         20/s · burst 20\n" in second and "Adaptive     enabled · 87.5% / 75%\n" in second, second
             assert "└─ Logging      info · " in history and "└─ Logging      warn · " in history, history
         finally:
             logs = command("docker", "logs", name, check=False)

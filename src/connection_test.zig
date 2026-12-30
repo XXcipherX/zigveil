@@ -920,6 +920,44 @@ test "absolute hello, connect, prefix and idle deadlines; idle can be disabled" 
     try std.testing.expectEqual(engine.State.relaying, idle.conn.state);
 }
 
+test "deadline details count partial selection before a later timeout and never twice" {
+    var config = try testConfig();
+    defer config.deinit(std.testing.allocator);
+    var rows = [_]observations.RouteStats{ .{}, .{} };
+    var details: observations.Details = .{ .routes = &rows, .admission = undefined };
+    var rig: Rig = .{};
+    for (0..2) |len| {
+        rig.init(.{});
+        rig.io.client.input = rig.io.client.input[0..len];
+        rig.io.client.offset = 0;
+        rig.drive(&config, 1);
+        rig.conn.expire(&rig.io, &config, 5000, &rig.counts);
+        details.transition(&rig.conn, .hello, null);
+    }
+    try std.testing.expectEqual(@as(u64, 1), details.expiries.hello_empty);
+    try std.testing.expectEqual(@as(u64, 1), details.expiries.hello_partial);
+
+    config.fallback = try Address.parseLiteral("127.0.0.1:9444");
+    rig.io = .{ .immediate = false };
+    rig.init(.{});
+    rig.io.client.input = rig.io.client.input[0..5];
+    rig.drive(&config, 1);
+    rig.conn.expire(&rig.io, &config, 5000, &rig.counts);
+    try std.testing.expectEqual(engine.State.connecting, rig.conn.state);
+    details.transition(&rig.conn, .hello, .connect);
+    try std.testing.expectEqual(@as(u64, 2), details.expiries.hello_partial);
+    rig.conn.expire(&rig.io, &config, 10000, &rig.counts);
+    details.transition(&rig.conn, .connect, null);
+    try std.testing.expectEqual(@as(u64, 2), details.expiries.hello_partial);
+    try std.testing.expectEqual(@as(u64, 1), rows[1].connect_timeouts);
+    try std.testing.expectEqual(@as(u64, 4), rig.counts.timeouts);
+
+    rig.relay();
+    rig.conn.expire(&rig.io, &config, 300000, &rig.counts);
+    details.transition(&rig.conn, .relay, null);
+    try std.testing.expectEqual(@as(u64, 1), details.expiries.idle);
+}
+
 test "unknown and missing SNI reject without fallback and select fallback when configured" {
     var config = try testConfig();
     defer config.deinit(std.testing.allocator);
@@ -1319,6 +1357,7 @@ test "PROXY connect and blocked prefix deadlines stay absolute with established 
     try std.testing.expectEqual(@as(u64, 0), rows[1].active);
     try std.testing.expectEqual(@as(u64, 1), rows[1].connect_timeouts);
     try std.testing.expectEqual(@as(u64, 0), rows[1].connect_failures);
+    try std.testing.expectEqual(@as(u64, 1), details.expiries.prefix);
     try std.testing.expectEqual(@as(u64, 0), rows[1].prefix_complete);
     try std.testing.expectEqual(@as(u64, 2), details.timings.connect.samples);
     try std.testing.expectEqual(@as(u64, 1), details.timings.connect.incomplete);

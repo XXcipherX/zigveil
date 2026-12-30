@@ -187,19 +187,19 @@ Keep CLI diagnostics, signal changes and readiness independent of this output.
 `log.zig` is owner-local; main retains the aggregate Logger in multi-worker mode.
 Levels/formats come from config; SIGUSR2 changes all owners through an acknowledged
 absolute-level command. The cold Writer mutex covers complete output records only.
-Periodic text INFO shows
-cumulative up/down totals and rates from wrapping byte deltas over actual monotonic
-elapsed time. Round only the avg label to whole seconds (minimum 1s); retain actual
-milliseconds for rate denominators and DEBUG lifetimes. Suppress unchanged
-traffic/active gauges, even with idle connections. Keep pending traffic when
+Periodic text INFO shows new accepts and cumulative up/down totals with rates
+from wrapping byte deltas over actual monotonic elapsed time. Round only the
+`New` window label to whole seconds (minimum 1s). Retain actual milliseconds
+for rate denominators and DEBUG lifetimes. Suppress the summary when accepts,
+traffic and active count are unchanged. Keep pending deltas when
 INFO remains visible across a same-millisecond level change. Reset the baseline
 across muted intervals.
-Only the two forwarded-byte counters need periodic deltas. Retain the complete
+Keep the uptime origin across every level change. Retain the complete
 previous snapshot for JSON change detection; JSON stats retain every original
 counter. Use each severity’s last context as its pending flag. An empty group
 requires no formatting or reset. Warning/error events enter fixed batches
 on cold failure paths; each owner emits at most one line per severity per second. Counts cover
-the batch and `last:` labels only its most recent event's context. Hello/idle expiry
+the batch and any last context describes only the most recent event. Hello/idle expiry
 and reset/pipe outcomes stay in diagnostics/debug; connect/prefix expiry and actual
 admission/resource pressure warn. No arbitrary reset-count escalation.
 SIGUSR1 explicitly requests totals even at none. DEBUG emits one close record with
@@ -217,12 +217,22 @@ stages. Record durations once on staging return and retain the end timestamp
 for DEBUG. Count refusals regardless of log level, including metadata and
 epoll failures after reservation. A listener retry consumes no slot.
 
+Count a partial hello timeout that selects fallback on the first selection
+transition. A subsequent terminal timeout on the same connection also counts.
+Empty/partial closes without selection use the staged length. Reuse the per-route
+connect timeout counts in the existing route pass. Sum prefix and idle expiries
+from the same worker snapshots. Reconcile all five groups to `timeouts`.
+
 The explicit control bit adds details to the existing snapshot generation.
 Keep live rows in Server and requested copies in controller-owned memory
 through joins. Acquire all published generations before reading. Sum only
 additive fields, take maxima for elapsed times and never combine pool peaks.
 Do not copy route arrays on periodic or level requests. Keep route labels
 canonical and configuration-owned, with `@fallback` as the reserved label.
+`report.zig` renders text on request in whole-line blocks of at most 4096 bytes.
+Do not lock while merging worker counts or building rows. Print the variable-length
+route last, preserve each worker's own peaks and never scan live slots. JSON keeps
+the original detailed records and exact worker counters.
 
 SIGTERM/SIGINT set an immediate stop request, unregister/close the listener once
 before logging the stop and leaving event dispatch. Do not drive further cached

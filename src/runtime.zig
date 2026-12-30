@@ -208,14 +208,16 @@ pub const Runtime = struct {
                     if (request.explicit) {
                         var owners: [Config.max_workers]observations.Owner = undefined;
                         for (self.workers[0..self.count], 0..) |*worker, i| {
-                            owners[i] = .{ .active = worker.mailbox.value.counts.active, .details = &worker.mailbox.details };
+                            owners[i] = .{ .counts = &worker.mailbox.value.counts, .details = &worker.mailbox.details };
                         }
-                        observations.snapshot(self.log, self.config, &self.aggregate.counts, owners[0..self.count]);
+                        observations.snapshot(self.log, self.config, &self.aggregate.counts, owners[0..self.count], now);
                         if (metrics.enabled) {
                             var storage: [metrics.capacity]u8 = undefined;
                             self.log.sink.write(self.log.sink.context, self.aggregate.diagnostic.snapshot(&storage));
                         }
-                        for (self.workers[0..self.count]) |*worker| self.log.workerSnapshot(worker.id, &worker.mailbox.value.counts);
+                        if (self.log.format == .json) {
+                            for (self.workers[0..self.count]) |*worker| self.log.workerSnapshot(worker.id, &worker.mailbox.value.counts);
+                        }
                     }
                     pending = null;
                 }

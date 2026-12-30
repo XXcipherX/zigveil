@@ -14,16 +14,22 @@ const line_capacity = 4800;
 pub const Bytes = struct {
     value: u64,
     two_decimals: bool = false,
+    spaced: bool = false,
+
+    pub fn total(n: u64) Bytes {
+        return .{ .value = n, .two_decimals = true, .spaced = true };
+    }
 
     pub fn format(self: Bytes, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         const units = [_][]const u8{ "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
         var unit: usize = 0;
         var divisor: u64 = 1;
         while (unit < units.len - 1 and self.value / divisor >= 1024) : (unit += 1) divisor *= 1024;
-        if (unit == 0) return writer.print("{d}B", .{self.value});
+        const space: []const u8 = if (self.spaced) " " else "";
+        if (unit == 0) return writer.print("{d}{s}B", .{ self.value, space });
         if (self.two_decimals) {
             const fraction: u64 = @intCast(@as(u128, self.value % divisor) * 100 / divisor);
-            try writer.print("{d}.{d:0>2}{s}", .{ self.value / divisor, fraction, units[unit] });
+            try writer.print("{d}.{d:0>2}{s}{s}", .{ self.value / divisor, fraction, space, units[unit] });
         } else {
             const fraction: u64 = @intCast(@as(u128, self.value % divisor) * 10 / divisor);
             try writer.print("{d}.{d}{s}", .{ self.value / divisor, fraction, units[unit] });
@@ -51,7 +57,7 @@ const Rate = struct {
         var divisor: u128 = @max(self.elapsed_ms, 1);
         var unit: usize = 0;
         while (unit < units.len - 1 and numerator / divisor >= 1024) : (unit += 1) divisor *= 1024;
-        try writer.print("{d}.{d:0>2}{s}/s", .{ numerator / divisor, numerator % divisor * 100 / divisor, units[unit] });
+        try writer.print("{d}.{d:0>2} {s}/s", .{ numerator / divisor, numerator % divisor * 100 / divisor, units[unit] });
     }
 };
 
@@ -80,6 +86,27 @@ pub const Warning = enum {
     metadata_failed,
     network_failures,
 };
+
+pub fn warningLabel(kind: Warning) []const u8 {
+    return switch (kind) {
+        .connect_failures => "Connect failures",
+        .connect_timeouts => "Connect timeouts",
+        .prefix_timeouts => "Prefix timeouts",
+        .connection_capacity => "Connection pool full",
+        .handshake_capacity => "Handshake pool full",
+        .ip_connections => "IP connection limit",
+        .ip_handshakes => "IP handshake limit",
+        .ip_rate => "IP rate limit",
+        .ip_table_full => "IP table full",
+        .admission_paced => "Adaptive refusals",
+        .accept_pressure => "Accept pressure",
+        .epoll_pressure => "Epoll pressure",
+        .socket_setup => "Socket setup failed",
+        .metadata_failed => "Metadata errors",
+        .network_failures => "Network errors",
+    };
+}
+
 const Warnings = struct {
     connect_failures: u64 = 0,
     connect_timeouts: u64 = 0,
@@ -120,6 +147,7 @@ pub const Logger = struct {
     format: Format = .text,
     sink: Sink = .{},
     worker_id: ?u8 = null,
+    started_ms: u64 = 0,
     // Multi-worker gauge publication occurs only for uncommon fatal I/O.
     other_errno: ?*std.atomic.Value(u64) = null,
     previous_activity: Counters = .{},
@@ -135,6 +163,11 @@ pub const Logger = struct {
     }
 
     pub fn begin(self: *Logger, now: u64, counts: *const Counters) void {
+        self.started_ms = now;
+        self.resetWindow(now, counts);
+    }
+
+    fn resetWindow(self: *Logger, now: u64, counts: *const Counters) void {
         self.previous_activity = counts.*;
         self.previous_activity_ms = now;
         self.pending_warning = .{};
@@ -167,7 +200,7 @@ pub const Logger = struct {
                 // the escaped message or widening its formatting buffer.
                 const prefix: usize = 27;
                 var label: [16]u8 = undefined;
-                const tag = std.mem.print(&label, "worker={d} | ", .{id}) catch unreachable;
+                const tag = std.mem.print(&label, "Worker {d} | ", .{id}) catch unreachable;
                 @memmove(line[prefix + tag.len ..][0 .. bytes.len - prefix], line[prefix..bytes.len]);
                 @memcpy(line[prefix..][0..tag.len], tag);
                 self.sink.write(self.sink.context, line[0 .. bytes.len + tag.len]);
@@ -217,25 +250,65 @@ pub const Logger = struct {
         // Recording a failure always sets its last context. Empty groups need
         // neither a formatting pass nor a counter reset on the periodic tick.
         if (self.last_warning) |last| {
-            if (self.enabled(.warn)) if (group("warnings |", self.pending_warning, @typeInfo(Warnings).@"struct".field_names)) |value| {
-                var body = value;
-                body.append(" | last: cause={s}", .{@tagName(last.kind)});
-                appendContext(&body, last.context);
-                self.emit(.warn, "failures", body.slice());
-            };
+            if (self.enabled(.warn)) self.batch(.warn, self.pending_warning, last.kind, last.context);
             self.pending_warning = .{};
             self.last_warning = null;
         }
         if (self.last_error) |context| {
-            if (self.enabled(.@"error")) if (group("socket failures |", self.pending_error, @typeInfo(Errors).@"struct".field_names)) |value| {
-                var body = value;
-                body.append(" | last:", .{});
-                appendContext(&body, context);
-                self.emit(.@"error", "io_failure", body.slice());
-            };
+            if (self.enabled(.@"error")) self.batch(.@"error", self.pending_error, null, context);
             self.pending_error = .{};
             self.last_error = null;
         }
+    }
+
+    fn batch(self: *const Logger, comptime level: Level, counts: anytype, last: ?Warning, context: Context) void {
+        const is_warning = level == .warn;
+        const names = @typeInfo(@TypeOf(counts)).@"struct".field_names;
+        // Reserve room for the last cause, phase, numeric backend, socket
+        // operation and errno. Every count can reach twenty digits.
+        comptime {
+            var text_max: usize = 160;
+            var json_max: usize = 218;
+            for (names) |name| {
+                text_max += batchLabel(level, name).len + 24;
+                json_max += name.len + 22;
+            }
+            if (@max(text_max, json_max) > message_capacity) @compileError("Failure batch exceeds fixed buffer");
+        }
+        var body: Message = .{};
+        const json = self.format == .json;
+        if (json) body.append(if (is_warning) "warnings |" else "socket failures |", .{});
+        var groups: usize = 0;
+        inline for (names) |name| {
+            const count = @field(counts, name);
+            if (count != 0) {
+                if (json) {
+                    body.append(" " ++ name ++ "={d}", .{count});
+                } else {
+                    if (groups != 0) body.append(" | ", .{});
+                    body.append("{s} {d}", .{ batchLabel(level, name), count });
+                }
+                groups += 1;
+            }
+        }
+        if (groups == 0) return;
+        if (!json and groups == 1) if (last) |kind| switch (kind) {
+            .ip_handshakes, .ip_connections, .ip_rate, .ip_table_full, .connection_capacity, .handshake_capacity => body.append(" rejected", .{}),
+            else => {},
+        };
+        if (json) {
+            body.append(" | last:", .{});
+            if (last) |kind| body.append(" cause={s}", .{@tagName(kind)});
+            appendContext(&body, context);
+        } else if (groups > 1 or context.phase != .accept or context.errno != null or context.side != null) {
+            body.append(" | last ", .{});
+            if (groups > 1) {
+                const cause: []const u8 = if (last) |kind| warningLabel(kind) else if (context.errno == null) "Zero writes" else "Unexpected I/O";
+                body.append("{s} · ", .{cause});
+            }
+            appendTextContext(&body, context);
+        }
+        self.emit(level, if (is_warning) "failures" else "io_failure", body.slice());
     }
 
     pub fn periodic(self: *Logger, now: u64, counts: *const Counters) void {
@@ -243,12 +316,13 @@ pub const Logger = struct {
         // Retain its pending window rather than inventing an elapsed interval.
         if (now <= self.previous_activity_ms) return;
         const elapsed = now - self.previous_activity_ms;
+        const accepted = counts.accepted -% self.previous_activity.accepted;
         const uploaded = counts.bytes_client_to_backend -% self.previous_activity.bytes_client_to_backend;
         const downloaded = counts.bytes_backend_to_client -% self.previous_activity.bytes_backend_to_client;
         const changed = if (self.format == .json)
             !std.meta.eql(counts.*, self.previous_activity)
         else
-            counts.active != self.previous_activity.active or
+            accepted != 0 or counts.active != self.previous_activity.active or
                 counts.bytes_client_to_backend != self.previous_activity.bytes_client_to_backend or
                 counts.bytes_backend_to_client != self.previous_activity.bytes_backend_to_client;
         self.previous_activity = counts.*;
@@ -257,60 +331,35 @@ pub const Logger = struct {
         if (self.format == .json) return self.jsonSnapshot(counts);
         // Round only the label; byte rates retain the exact elapsed milliseconds.
         const window_seconds = @max(1, elapsed / 1000 + @intFromBool(elapsed % 1000 >= 500));
-        self.forceMessage(.info, "activity", "stats | active={d} | avg({d}s): up={f} down={f} | total: up={f} down={f}", .{
-            counts.active,                                                          window_seconds,
-            Rate{ .bytes = uploaded, .elapsed_ms = elapsed },                       Rate{ .bytes = downloaded, .elapsed_ms = elapsed },
-            Bytes{ .value = counts.bytes_client_to_backend, .two_decimals = true }, Bytes{ .value = counts.bytes_backend_to_client, .two_decimals = true },
+        self.forceMessage(.info, "activity", "Active {d} | New {d}/{d}s | ↑ {f}  ↓ {f} | Total ↑ {f}  ↓ {f}", .{
+            counts.active,                                    accepted,                                           window_seconds,
+            Rate{ .bytes = uploaded, .elapsed_ms = elapsed }, Rate{ .bytes = downloaded, .elapsed_ms = elapsed }, Bytes.total(counts.bytes_client_to_backend),
+            Bytes.total(counts.bytes_backend_to_client),
         });
     }
 
     pub fn stopped(self: *Logger, counts: *const Counters) void {
         self.flush();
         if (!self.enabled(.info)) return;
+        if (self.format == .text) return self.forceMessage(.info, "stopped", "Stopped | Accepted {d} · Closed {d} | Total ↑ {f}  ↓ {f}", .{
+            counts.accepted, counts.closed, Bytes.total(counts.bytes_client_to_backend), Bytes.total(counts.bytes_backend_to_client),
+        });
         self.forceMessage(.info, "stopped", "stopped | accepted={d} closed={d} | total: up={f} down={f}", .{
             counts.accepted,                                                        counts.closed,
             Bytes{ .value = counts.bytes_client_to_backend, .two_decimals = true }, Bytes{ .value = counts.bytes_backend_to_client, .two_decimals = true },
         });
-        if (self.format == .json) self.jsonSnapshot(counts);
+        self.jsonSnapshot(counts);
     }
 
-    /// Explicit diagnostics bypass verbosity, including none; totals stay intact.
-    pub fn snapshot(self: *const Logger, counts: *const Counters, backend: observations.Disconnects) void {
-        if (self.format == .text) {
-            self.forceMessage(.info, "stats", "totals active={d} accepted={d} routed={d} closed={d}", .{
-                counts.active, counts.accepted, counts.routed, counts.closed,
-            });
-            self.forceMessage(.info, "stats", "traffic | total: up={f} down={f}", .{
-                Bytes{ .value = counts.bytes_client_to_backend, .two_decimals = true }, Bytes{ .value = counts.bytes_backend_to_client, .two_decimals = true },
-            });
-            self.textGroup("routing", counts, &.{ "fallback_routed", "unknown_sni", "missing_sni", "invalid_client_hello" });
-            self.textGroup("failures", counts, &.{ "connect_failures", "timeouts", "rejected", "accept_errors" });
-        }
-
-        // All operands belong to the same snapshot and wrap like the raw counters.
-        const resets_and_pipes = counts.connection_resets +% counts.broken_pipes;
-        const client: observations.Disconnects = .{
-            .connection_resets = counts.connection_resets -% backend.connection_resets,
-            .broken_pipes = counts.broken_pipes -% backend.broken_pipes,
-        };
-        self.namedDetail("socket_summary", "socket summary", .{
+    pub fn jsonTotals(self: *const Logger, counts: *const Counters, sockets: observations.Sockets) void {
+        self.snapshotDetail("socket_summary", .{
             .io_errors = counts.io_errors,
-            .resets_and_pipes = resets_and_pipes,
-            .remaining = counts.io_errors -% resets_and_pipes,
+            .resets_and_pipes = sockets.resets_and_pipes,
+            .remaining = sockets.remaining,
         });
-        if (self.format == .json or client.any() or backend.any()) {
-            self.namedDetail("client_disconnects", "client disconnects", client);
-            self.namedDetail("backend_disconnects", "backend disconnects", backend);
-        }
-        if (self.format == .json) return self.jsonSnapshot(counts);
-        self.textGroup("remaining causes", counts, &.{ "not_connected", "connection_aborts", "socket_timeouts", "network_errors", "other_io_errors", "zero_writes" });
-        self.textGroup("client socket", counts, &.{ "client_read_errors", "client_write_errors", "client_shutdown_errors", "client_socket_errors" });
-        self.textGroup("backend socket", counts, &.{ "backend_read_errors", "backend_write_errors", "backend_shutdown_errors", "backend_socket_errors" });
-        self.textGroup("last errno", counts, &.{"last_other_io_errno"});
-    }
-
-    fn textGroup(self: *const Logger, comptime title: []const u8, counts: *const Counters, comptime fields: []const []const u8) void {
-        if (group(title, counts.*, fields)) |body| self.emit(.info, "stats", body.slice());
+        self.snapshotDetail("client_disconnects", sockets.client);
+        self.snapshotDetail("backend_disconnects", sockets.backend);
+        self.jsonSnapshot(counts);
     }
 
     fn jsonSnapshot(self: *const Logger, counts: *const Counters) void {
@@ -318,17 +367,11 @@ pub const Logger = struct {
         self.sink.write(self.sink.context, counts.snapshot(&bytes));
     }
 
-    /// Additional SIGUSR1 records share one field list in text and JSON.
-    /// Strings are fixed labels or canonical configured DNS names.
+    /// JSON-only SIGUSR1 fields are fixed labels or canonical configured names.
     pub fn snapshotDetail(self: *const Logger, comptime event: []const u8, fields: anytype) void {
-        self.namedDetail(event, event, fields);
-    }
-
-    fn namedDetail(self: *const Logger, comptime event: []const u8, comptime title: []const u8, fields: anytype) void {
         const info = @typeInfo(@TypeOf(fields)).@"struct";
         comptime {
-            // Widen the comptime result of @max before adding the JSON overhead.
-            var bound: usize = @max(event.len, title.len);
+            var bound: usize = event.len;
             bound += 16;
             for (info.field_names, info.field_types) |key, T| {
                 if (T != []const u8 and T != u64 and T != u32 and T != usize)
@@ -338,29 +381,19 @@ pub const Logger = struct {
             }
             if (bound > message_capacity) @compileError("Snapshot detail exceeds fixed buffer");
         }
-        if (self.format == .json) {
-            var storage: [message_capacity]u8 = undefined;
-            var writer = std.Io.Writer.fixed(&storage);
-            var json: std.json.Stringify = .{ .writer = &writer };
-            json.beginObject() catch unreachable;
-            json.objectField("event") catch unreachable;
-            json.write(event) catch unreachable;
-            inline for (info.field_names) |key| {
-                json.objectField(key) catch unreachable;
-                json.write(@field(fields, key)) catch unreachable;
-            }
-            json.endObject() catch unreachable;
-            writer.writeByte('\n') catch unreachable;
-            self.sink.write(self.sink.context, writer.buffered());
-        } else {
-            var body: Message = .{};
-            body.append(title, .{});
-            inline for (info.field_names, info.field_types) |key, T| {
-                const fmt = if (T == []const u8) "{s}" else "{d}";
-                body.append(" " ++ key ++ "=" ++ fmt, .{@field(fields, key)});
-            }
-            self.emit(.info, event, body.slice());
+        var storage: [message_capacity]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&storage);
+        var json: std.json.Stringify = .{ .writer = &writer };
+        json.beginObject() catch unreachable;
+        json.objectField("event") catch unreachable;
+        json.write(event) catch unreachable;
+        inline for (info.field_names) |key| {
+            json.objectField(key) catch unreachable;
+            json.write(@field(fields, key)) catch unreachable;
         }
+        json.endObject() catch unreachable;
+        writer.writeByte('\n') catch unreachable;
+        self.sink.write(self.sink.context, writer.buffered());
     }
 
     /// One final lifecycle record; route names refer only to immutable config.
@@ -372,8 +405,26 @@ pub const Logger = struct {
             if (253 + 32 + 20 + 24 + 100 + 160 + 20 + 136 > message_capacity) @compileError("Close context exceeds log message buffer");
         }
         var body: Message = .{};
+        if (self.format == .text) {
+            body.append("#{d} | {s} | {f}s | ", .{ detail.id, detail.route, Seconds{ .ms = detail.lifetime_ms } });
+            const start = body.len;
+            body.append("{s}", .{if (detail.zero_write) "zero_write" else detail.reason});
+            for (body.bytes[start..body.len]) |*ch| {
+                if (ch.* == '_') ch.* = ' ';
+            }
+            body.append(" · ", .{});
+            appendTextContext(&body, detail.context);
+            if (detail.hello_timeout) body.append(" | hello timeout → fallback", .{});
+            body.append(" | hello {d}ms", .{detail.setup.hello_ms});
+            if (detail.setup.connect_ms) |ms| body.append(" connect {d}ms", .{ms});
+            if (detail.setup.prefix_ms) |ms| body.append(" prefix {d}ms", .{ms});
+            body.append(" staging {d}ms", .{detail.setup.staging_ms});
+            return self.emit(.debug, "connection_closed", body.slice());
+        }
+        // The text-only sentinel prefix disambiguates configured SNI names.
+        const route = if (std.mem.startsWith(u8, detail.route, "@")) detail.route[1..] else detail.route;
         body.append("connection id={d} | closed | duration={f}s | route={s} | reason={s}", .{
-            detail.id, Seconds{ .ms = detail.lifetime_ms }, detail.route, if (detail.zero_write) "zero_write" else detail.reason,
+            detail.id, Seconds{ .ms = detail.lifetime_ms }, route, if (detail.zero_write) "zero_write" else detail.reason,
         });
         appendContext(&body, detail.context);
         if (detail.hello_timeout) body.append(" hello_timeout=true", .{});
@@ -398,7 +449,7 @@ pub const Logger = struct {
             // periodic owns the baseline, including an unreported zero-ms window.
             self.warning_due_ms = now +| 1000;
         } else {
-            self.begin(now, counts); // Never replay muted traffic.
+            self.resetWindow(now, counts); // Never replay muted traffic.
         }
         if (announce) self.forceMessage(.info, "log_level", "log level changed to {s}", .{@tagName(value)});
     }
@@ -434,24 +485,21 @@ const Message = struct {
     }
 };
 
-fn group(comptime title: []const u8, counts: anytype, comptime fields: anytype) ?Message {
-    comptime {
-        var bound = title.len;
-        for (fields) |field_name| bound += field_name.len + 2 + 20;
-        // Reserve the longest last-event context (phase, endpoint, side/op/errno).
-        if (bound > message_capacity - 208) @compileError("Counter group exceeds log message buffer");
+fn batchLabel(comptime level: Level, comptime name: []const u8) []const u8 {
+    if (level == .warn) return warningLabel(@field(Warning, name));
+    return if (std.mem.eql(u8, name, "zero_writes")) "Zero writes" else "Unexpected I/O";
+}
+
+fn appendTextContext(body: *Message, context: Context) void {
+    body.append("{s}", .{@tagName(context.phase)});
+    if (context.backend) |backend| body.append(" {f}", .{backend});
+    if (context.side) |side| body.append(" · {s}", .{@tagName(side)});
+    if (context.operation) |op| body.append(" {s}", .{if (op == .socket_error) "socket" else @tagName(op)});
+    if (context.errno) |err| {
+        if (std.enums.tagName(linux.E, err)) |name| {
+            body.append(" · E{s} ({d})", .{ name, @backingInt(err) });
+        } else body.append(" · errno {d}", .{@backingInt(err)});
     }
-    var body: Message = .{};
-    body.append("{s}", .{title});
-    var nonzero = false;
-    inline for (fields) |field_name| {
-        const value = @field(counts, field_name);
-        if (value != 0) {
-            nonzero = true;
-            body.append(" " ++ field_name ++ "={d}", .{value});
-        }
-    }
-    return if (nonzero) body else null;
 }
 
 fn appendContext(body: *Message, context: Context) void {
@@ -577,14 +625,9 @@ const Capture = struct {
 
 test "explicit details fit maximum numeric and route widths at none" {
     var capture: Capture = .{};
-    var logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
+    const logger: Logger = .{ .level = .none, .format = .json, .sink = .{ .context = &capture, .write = Capture.write } };
     const name: [253]u8 = @splat('z');
     const fields = .{ .route = @as([]const u8, &name), .active = @as(u64, std.math.maxInt(u64)) };
-    logger.snapshotDetail("route_stats", fields);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "route_stats route=") != null);
-    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), " active=18446744073709551615\n"));
-    capture.len = 0;
-    logger.format = .json;
     logger.snapshotDetail("route_stats", fields);
     const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, capture.slice(), .{ .parse_numbers = false });
     defer parsed.deinit();
@@ -624,33 +667,39 @@ test "socket details combine workers by errno and keep operation totals independ
     };
     var capture: Capture = .{};
     const logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
+    const owner_counts: Counters = .{};
     observations.snapshot(&logger, &config, &counts, &.{
-        .{ .active = 0, .details = &first },
-        .{ .active = 0, .details = &second },
-    });
+        .{ .counts = &owner_counts, .details = &first },
+        .{ .counts = &owner_counts, .details = &second },
+    }, 70_349_000);
     const text = capture.slice();
-    try std.testing.expect(std.mem.find(u8, text, "socket summary io_errors=17 resets_and_pipes=14 remaining=3\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "client disconnects connection_resets=2 broken_pipes=5\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "backend disconnects connection_resets=3 broken_pipes=4\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "remaining causes network_errors=2 zero_writes=1\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "client socket client_write_errors=5 client_socket_errors=2\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "backend socket backend_read_errors=2 backend_write_errors=5 backend_socket_errors=3\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Uptime       19h 32m 29s") != null);
+    try std.testing.expect(std.mem.find(u8, text, "I/O errors   17 including disconnects") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Disconnects  14") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Client            2             5          7\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Backend           3             4          7\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Network errors         2\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Zero writes            1\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Client            0        5          0        2\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "Backend           2        5          0        3\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, text, "Other I/O errors  3\n"));
 }
 
 test "disconnects alone show the empty side and preserve raw JSON across counter wrap" {
     var capture: Capture = .{};
     var logger: Logger = .{ .level = .none, .sink = .{ .context = &capture, .write = Capture.write } };
     const counts: Counters = .{ .io_errors = 75, .connection_resets = 6, .broken_pipes = 69, .client_socket_errors = 70, .client_write_errors = 5 };
-    logger.snapshot(&counts, .{});
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "socket summary io_errors=75 resets_and_pipes=75 remaining=0\n") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "client disconnects connection_resets=6 broken_pipes=69\n") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "backend disconnects connection_resets=0 broken_pipes=0\n") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "remaining causes") == null);
+    var report: @import("report.zig").Report = .{ .sink = logger.sink };
+    report.finish(&counts, &.{}, 0, observations.Sockets.from(&counts, .{}));
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Disconnects  75\n") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Client            6            69         75\n") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Backend           0             0          0\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), "Other I/O errors  0\n"));
 
     capture.len = 0;
     logger.format = .json;
     const wrapped: Counters = .{ .io_errors = 0, .connection_resets = 0, .broken_pipes = 1, .network_errors = std.math.maxInt(u64) };
-    logger.snapshot(&wrapped, .{ .connection_resets = 1 });
+    logger.jsonTotals(&wrapped, observations.Sockets.from(&wrapped, .{ .connection_resets = 1 }));
     try std.testing.expect(std.mem.find(u8, capture.slice(), "\"remaining\":18446744073709551615") != null);
     try std.testing.expect(std.mem.find(u8, capture.slice(), "\"client_disconnects\",\"connection_resets\":18446744073709551615,\"broken_pipes\":1") != null);
     var buffer: [counters_mod.snapshot_capacity]u8 = undefined;
@@ -661,7 +710,7 @@ test "worker identity is escaped bounded metadata in text and JSON" {
     var capture: Capture = .{};
     var logger: Logger = .{ .worker_id = 15, .sink = .{ .context = &capture, .write = Capture.write } };
     logger.message(.info, "test", "message\n", .{});
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "worker=15 | message\\x0a") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Worker 15 | message\\x0a") != null);
     capture.len = 0;
     logger.format = .json;
     logger.message(.info, "test", "message\n", .{});
@@ -687,7 +736,7 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     logger.tick(999);
     try std.testing.expectEqual(@as(usize, 0), capture.len);
     logger.tick(1000);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "WARN  warnings | connect_failures=7 | last: cause=connect_failures phase=connect errno=111(CONNREFUSED)") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "WARN  Connect failures 7 | last connect · ECONNREFUSED (111)") != null);
     try std.testing.expect(std.mem.find(u8, capture.slice(), "connection_resets") == null);
     const once = capture.len;
     logger.tick(2000);
@@ -698,15 +747,16 @@ test "logger consumes deltas once, limits bursts, filters severity and skips idl
     logger.warning(.connect_failures, .{ .phase = .connect });
     logger.ioFailure(.{ .phase = .relay, .errno = @fromBackingInt(4090) }, .{ .errno = @fromBackingInt(4090) });
     logger.tick(3000);
-    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "ERROR socket failures | other_io_errors=1 | last: phase=relay errno=4090(UNKNOWN)") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "connect_failures") == null);
+    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "ERROR Unexpected I/O 1 | last relay · errno 4090") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "Connect failures") == null);
     logger.level = .none;
     const muted = capture.len;
     logger.message(.@"error", "test", "fatal", .{});
     logger.periodic(4000, &counts);
     logger.stopped(&counts);
     try std.testing.expectEqual(muted, capture.len);
-    logger.snapshot(&counts, .{});
+    var report: @import("report.zig").Report = .{ .sink = logger.sink };
+    report.finish(&counts, &.{}, 0, observations.Sockets.from(&counts, .{}));
     try std.testing.expect(capture.len > muted);
 }
 
@@ -717,8 +767,8 @@ test "failure groups flush independently and discard disabled batches" {
     logger.ioFailure(.{ .phase = .relay }, .zero_write);
     logger.level = .@"error";
     logger.flush();
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "zero_writes=1") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "connect_failures") == null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Zero writes 1") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Connect failures") == null);
     try std.testing.expect(logger.last_warning == null and logger.last_error == null);
     const once = capture.len;
     logger.level = .info;
@@ -726,7 +776,7 @@ test "failure groups flush independently and discard disabled batches" {
     try std.testing.expectEqual(once, capture.len);
     logger.warning(.connect_failures, .{ .phase = .connect });
     logger.flush();
-    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "connect_failures=1") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice()[once..], "Connect failures 1") != null);
 }
 
 test "maximum-width text totals, byte units and wrapping deltas stay bounded" {
@@ -734,9 +784,10 @@ test "maximum-width text totals, byte units and wrapping deltas stay bounded" {
     var logger: Logger = .{ .level = .debug, .sink = .{ .context = &capture, .write = Capture.write } };
     var counts: Counters = .{};
     inline for (@typeInfo(Counters).@"struct".field_names) |field_name| @field(counts, field_name) = std.math.maxInt(u64);
-    logger.snapshot(&counts, .{});
+    var report: @import("report.zig").Report = .{ .sink = logger.sink };
+    report.finish(&counts, &.{}, 0, observations.Sockets.from(&counts, .{}));
     logger.periodic(1, &counts);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "15.99EiB") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "15.99 EiB") != null);
     const endpoint: std.Io.net.IpAddress = .{ .ip6 = .{ .bytes = @splat(255), .port = 65535 } };
     const context: Context = .{ .phase = .connect, .backend = endpoint, .errno = .NOTRECOVERABLE, .side = .backend, .operation = .socket_error };
     inline for (@typeInfo(Warnings).@"struct".field_names) |field_name| @field(logger.pending_warning, field_name) = std.math.maxInt(u64);
@@ -754,13 +805,13 @@ test "maximum-width text totals, byte units and wrapping deltas stay bounded" {
         .setup = .{ .hello_ms = max, .connect_ms = max, .prefix_ms = max, .staging_ms = max },
     });
     try std.testing.expect(std.mem.find(u8, capture.slice(), "message exceeds log limit") == null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "hello_timeout=true") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "staging_ms=18446744073709551615") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "hello timeout → fallback") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "staging 18446744073709551615ms") != null);
     capture.len = 0;
     counts.bytes_client_to_backend = 2;
     counts.bytes_backend_to_client = 4;
     logger.periodic(1001, &counts);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "avg(1s): up=3.00B/s down=5.00B/s | total: up=2B down=4B") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "New 0/1s | ↑ 3.00 B/s  ↓ 5.00 B/s | Total ↑ 2 B  ↓ 4 B") != null);
 }
 
 test "level changes flush visible pending failures without replaying muted counts" {
@@ -769,8 +820,8 @@ test "level changes flush visible pending failures without replaying muted count
     var counts: Counters = .{ .accepted = 3, .closed = 3, .connect_failures = 3, .bytes_client_to_backend = 4096 };
     for (0..3) |_| logger.warning(.connect_failures, .{ .phase = .connect });
     logger.cycle(10, &counts); // info -> debug: preserve the current interval.
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "connect_failures=3") != null);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "stats | active=0 | avg(1s)") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Connect failures 3") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Active 0 | New 3/1s") != null);
     logger.cycle(20, &counts); // debug -> none
     counts.accepted += 7;
     counts.closed += 7;
@@ -783,8 +834,8 @@ test "level changes flush visible pending failures without replaying muted count
     logger.tick(2000);
     logger.periodic(2000, &counts);
     const resumed = capture.slice()[muted..];
-    try std.testing.expect(std.mem.find(u8, resumed, "connect_failures=") == null);
-    try std.testing.expect(std.mem.find(u8, resumed, "stats |") == null);
+    try std.testing.expect(std.mem.find(u8, resumed, "Connect failures ") == null);
+    try std.testing.expect(std.mem.find(u8, resumed, "Active ") == null);
 }
 
 test "same-millisecond visible level changes preserve one pending traffic window" {
@@ -796,9 +847,9 @@ test "same-millisecond visible level changes preserve one pending traffic window
     logger.cycle(100, &counts);
     counts.bytes_client_to_backend += 1024;
     logger.setLevel(.info, 100, &counts, true);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "stats |") == null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Active ") == null);
     logger.periodic(1100, &counts);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "avg(1s): up=2.00KiB/s") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "New 0/1s | ↑ 2.00 KiB/s") != null);
     const reported = capture.len;
     logger.periodic(2100, &counts);
     try std.testing.expectEqual(reported, capture.len);
@@ -822,21 +873,22 @@ test "traffic totals accumulate and rates use actual elapsed time without repeat
     logger.periodic(100, &counts); // No invented rate or lost data at zero elapsed.
     try std.testing.expectEqual(@as(usize, 0), capture.len);
     logger.periodic(12600, &counts);
-    try std.testing.expect(std.mem.find(u8, capture.slice(), "stats | active=1 | avg(13s): up=1.00KiB/s down=2.00KiB/s | total: up=12.50KiB down=25.00KiB") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "Active 1 | New 1/13s | ↑ 1.00 KiB/s  ↓ 2.00 KiB/s | Total ↑ 12.50 KiB  ↓ 25.00 KiB") != null);
     const first = capture.len;
     counts.bytes_client_to_backend += 5120;
     counts.bytes_backend_to_client += 10240;
     logger.periodic(22600, &counts);
-    try std.testing.expect(std.mem.find(u8, capture.slice()[first..], "avg(10s): up=512.00B/s down=1.00KiB/s | total: up=17.50KiB down=35.00KiB") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice()[first..], "New 0/10s | ↑ 512.00 B/s  ↓ 1.00 KiB/s | Total ↑ 17.50 KiB  ↓ 35.00 KiB") != null);
     const stable = capture.len;
     logger.periodic(32600, &counts);
+    try std.testing.expectEqual(stable, capture.len);
     counts.accepted += 1;
     counts.closed += 1;
     counts.timeouts += 1;
     logger.periodic(42600, &counts);
-    try std.testing.expectEqual(stable, capture.len);
+    try std.testing.expect(std.mem.find(u8, capture.slice()[stable..], "Active 1 | New 1/10s | ↑ 0.00 B/s  ↓ 0.00 B/s") != null);
     var buffer: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("0.25B/s", try std.mem.print(&buffer, "{f}", .{Rate{ .bytes = 1, .elapsed_ms = 4000 }}));
+    try std.testing.expectEqualStrings("0.25 B/s", try std.mem.print(&buffer, "{f}", .{Rate{ .bytes = 1, .elapsed_ms = 4000 }}));
     for ([_]u64{ 29999, 30000, 30001, 30002, 30003 }) |elapsed| {
         capture.len = 0;
         counts = .{};
@@ -844,8 +896,57 @@ test "traffic totals accumulate and rates use actual elapsed time without repeat
         counts.bytes_client_to_backend = elapsed;
         counts.bytes_backend_to_client = elapsed * 2;
         logger.periodic(elapsed, &counts);
-        try std.testing.expect(std.mem.find(u8, capture.slice(), "avg(30s): up=1000.00B/s down=1.95KiB/s") != null);
+        try std.testing.expect(std.mem.find(u8, capture.slice(), "New 0/30s | ↑ 1000.00 B/s  ↓ 1.95 KiB/s") != null);
     }
+}
+
+test "accepted deltas wrap and level changes never restart uptime" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .sink = .{ .context = &capture, .write = Capture.write } };
+    var counts: Counters = .{ .accepted = std.math.maxInt(u64) };
+    logger.begin(123, &counts);
+    counts.accepted = 2;
+    logger.periodic(1123, &counts);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "New 3/1s") != null);
+    logger.setLevel(.none, 2123, &counts, true);
+    counts.accepted += 5;
+    logger.setLevel(.info, 3123, &counts, true);
+    const before = capture.len;
+    logger.periodic(4123, &counts);
+    try std.testing.expectEqual(before, capture.len);
+    try std.testing.expectEqual(@as(u64, 123), logger.started_ms);
+}
+
+test "text warnings combine causes and identify only the last context" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .worker_id = 1, .sink = .{ .context = &capture, .write = Capture.write } };
+    for (0..3) |_| logger.warning(.ip_handshakes, .{ .phase = .accept });
+    logger.flush();
+    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), "WARN  Worker 1 | IP handshake limit 3 rejected\n"));
+    logger.warning(.ip_handshakes, .{ .phase = .accept });
+    logger.warning(.network_failures, .{ .phase = .relay, .side = .backend, .operation = .write, .errno = .TIMEDOUT });
+    logger.flush();
+    try std.testing.expect(std.mem.endsWith(u8, capture.slice(), "IP handshake limit 1 | Network errors 1 | last Network errors · relay · backend write · ETIMEDOUT (110)\n"));
+}
+
+test "JSON batches and close messages retain the original fields and fallback label" {
+    var capture: Capture = .{};
+    var logger: Logger = .{ .format = .json, .level = .debug, .sink = .{ .context = &capture, .write = Capture.write } };
+    logger.warning(.ip_handshakes, .{ .phase = .accept });
+    logger.ioFailure(.{ .phase = .relay }, .zero_write);
+    logger.flush();
+    logger.closed(.{
+        .id = 7,
+        .route = "@fallback",
+        .lifetime_ms = 5050,
+        .reason = "complete",
+        .context = .{ .phase = .relay },
+        .hello_timeout = true,
+        .setup = .{ .hello_ms = 5000, .connect_ms = 5, .prefix_ms = 0, .staging_ms = 5005 },
+    });
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "warnings | ip_handshakes=1 | last: cause=ip_handshakes phase=accept") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "socket failures | zero_writes=1 | last: phase=relay") != null);
+    try std.testing.expect(std.mem.find(u8, capture.slice(), "duration=5.050s | route=fallback | reason=complete phase=relay hello_timeout=true | hello_ms=5000 connect_ms=5 prefix_ms=0 staging_ms=5005") != null);
 }
 
 test "periodic JSON preserves every original machine counter and exact bytes" {

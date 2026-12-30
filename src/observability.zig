@@ -28,7 +28,7 @@ pub const Setup = struct {
     }
 };
 
-const Timing = struct {
+pub const Timing = struct {
     samples: u64 = 0,
     total_ms: u64 = 0,
     max_ms: u64 = 0,
@@ -49,14 +49,14 @@ const Timing = struct {
     }
 };
 
-const Timings = struct {
+pub const Timings = struct {
     hello: Timing = .{},
     connect: Timing = .{},
     prefix: Timing = .{},
     staging: Timing = .{},
 };
 
-const Rejections = struct {
+pub const Rejections = struct {
     connection_capacity: u64 = 0,
     handshake_capacity: u64 = 0,
     admission_paced: u64 = 0,
@@ -67,6 +67,14 @@ const Rejections = struct {
     socket_setup: u64 = 0,
     metadata_failed: u64 = 0,
     epoll_pressure: u64 = 0,
+};
+
+// Connect expiry is already recorded per route. Sum it when visiting rows.
+const Expiries = struct {
+    hello_empty: u64 = 0,
+    hello_partial: u64 = 0,
+    prefix: u64 = 0,
+    idle: u64 = 0,
 };
 
 pub const Disconnects = struct {
@@ -91,6 +99,7 @@ pub const Details = struct {
     connecting: u32 = 0,
     prefix: u32 = 0,
     rejections: Rejections = .{},
+    expiries: Expiries = .{},
     backend_disconnects: Disconnects = .{},
     timings: Timings = .{},
     routes: []RouteStats,
@@ -124,6 +133,19 @@ pub const Details = struct {
         if (next == .connect) self.connecting += 1;
         if (next == .prefix) self.prefix += 1;
 
+        // A partial hello can expire and dial fallback in one dispatch. Count
+        // that deadline at selection, even if a second deadline closes it later.
+        if (next == null and conn.reason == .timeout) switch (conn.closed_phase) {
+            .hello => if (conn.stage_len == 0) {
+                self.expiries.hello_empty +%= 1;
+            } else {
+                self.expiries.hello_partial +%= 1;
+            },
+            .prefix => self.expiries.prefix +%= 1,
+            .idle => self.expiries.idle +%= 1,
+            .connect => {}, // Recorded on the selected row below.
+            .accept, .relay => unreachable,
+        };
         const row = if (conn.route) |route|
             &self.routes[route.index]
         else if (conn.fallback)
@@ -131,6 +153,7 @@ pub const Details = struct {
         else
             return;
         if (old == null or old == .hello) {
+            if (conn.hello_timeout) self.expiries.hello_partial +%= 1;
             row.selected +%= 1;
             row.active += 1;
         }
@@ -160,32 +183,18 @@ pub const Details = struct {
 };
 
 pub const Owner = struct {
-    active: u64,
+    counts: *const Counters,
     details: *const Details,
-};
 
-fn sum(target: anytype, source: @TypeOf(target.*)) void {
-    inline for (@typeInfo(@TypeOf(source)).@"struct".field_names) |name| @field(target, name) +%= @field(source, name);
-}
-
-/// Read only owner-local data or acquired copies. Peaks from different owners
-/// need not coincide. Totals and maxima of elapsed times do compose.
-pub fn snapshot(log: *const logging.Logger, config: *const Config, counts: *const Counters, owners: []const Owner) void {
-    var rejections: Rejections = .{};
-    var backend_disconnects: Disconnects = .{};
-    var timings: Timings = .{};
-    var staged: u32 = 0;
-    var pressured: u32 = 0;
-    for (owners, 0..) |owner, i| {
-        const d = owner.details;
+    pub fn pool(self: Owner, config: *const Config, i: usize) Pool {
+        const d = self.details;
         const a = &d.admission;
         const pressure = a.next_ms != null;
-        const mode: []const u8 = if (!a.enabled) "disabled" else if (pressure) "pressure" else "normal";
         const share = @import("worker_control.zig").share;
         const raw = config.raw.value;
-        log.snapshotDetail("pool_stats", .{
+        return .{
             .worker = i,
-            .connections = owner.active,
+            .connections = self.counts.active,
             .peak_connections = a.peak_connections,
             .max_connections = share(raw.max_connections, raw.workers, @intCast(i)),
             .handshakes = a.staged,
@@ -194,38 +203,107 @@ pub fn snapshot(log: *const logging.Logger, config: *const Config, counts: *cons
             .hello = a.staged - d.connecting - d.prefix,
             .connecting = d.connecting,
             .prefix = d.prefix,
-            .adaptive = mode,
+            .adaptive = if (!a.enabled) "disabled" else if (pressure) "pressure" else "normal",
             .pressure_entries = a.pressure_entries,
             .pressure_exits = a.pressure_entries -% @intFromBool(pressure),
-        });
-        staged += a.staged;
-        pressured += @intFromBool(pressure);
-        sum(&rejections, d.rejections);
-        sum(&backend_disconnects, d.backend_disconnects);
-        inline for (@typeInfo(Timings).@"struct".field_names) |name| @field(timings, name).merge(@field(d.timings, name));
+        };
     }
-    if (owners.len > 1) log.snapshotDetail("pool_totals", .{ .handshakes = staged, .workers_under_pressure = pressured });
-    log.snapshotDetail("rejection_stats", rejections);
-    inline for (@typeInfo(Timings).@"struct".field_names) |name| {
-        const t = @field(timings, name);
-        log.snapshotDetail("timing_stats", .{ .stage = @as([]const u8, name), .samples = t.samples, .total_ms = t.total_ms, .max_ms = t.max_ms, .incomplete = t.incomplete });
+};
+
+pub const Pool = struct {
+    worker: usize,
+    connections: u64,
+    peak_connections: u64,
+    max_connections: u32,
+    handshakes: u32,
+    peak_handshakes: u32,
+    max_handshakes: u32,
+    hello: u32,
+    connecting: u32,
+    prefix: u32,
+    adaptive: []const u8,
+    pressure_entries: u64,
+    pressure_exits: u64,
+};
+
+fn sum(target: anytype, source: @TypeOf(target.*)) void {
+    inline for (@typeInfo(@TypeOf(source)).@"struct".field_names) |name| @field(target, name) +%= @field(source, name);
+}
+
+pub const Summary = struct {
+    rejections: Rejections = .{},
+    expiries: Expiries = .{},
+    backend: Disconnects = .{},
+    timings: Timings = .{},
+    staged: u32 = 0,
+    pressured: u32 = 0,
+};
+
+pub const Sockets = struct {
+    client: Disconnects,
+    backend: Disconnects,
+    resets_and_pipes: u64,
+    remaining: u64,
+
+    pub fn from(counts: *const Counters, backend: Disconnects) Sockets {
+        const resets_and_pipes = counts.connection_resets +% counts.broken_pipes;
+        return .{
+            .client = .{
+                .connection_resets = counts.connection_resets -% backend.connection_resets,
+                .broken_pipes = counts.broken_pipes -% backend.broken_pipes,
+            },
+            .backend = backend,
+            .resets_and_pipes = resets_and_pipes,
+            .remaining = counts.io_errors -% resets_and_pipes,
+        };
     }
+};
+
+/// Read only owner-local data or acquired copies. Peaks from different owners
+/// need not coincide. Totals and maxima of elapsed times do compose.
+pub fn snapshot(log: *const logging.Logger, config: *const Config, counts: *const Counters, owners: []const Owner, now: u64) void {
+    var totals: Summary = .{};
+    const json = log.format == .json;
+    for (owners, 0..) |owner, i| {
+        const d = owner.details;
+        if (json) log.snapshotDetail("pool_stats", owner.pool(config, i));
+        totals.staged += d.admission.staged;
+        totals.pressured += @intFromBool(d.admission.next_ms != null);
+        sum(&totals.rejections, d.rejections);
+        sum(&totals.expiries, d.expiries);
+        sum(&totals.backend, d.backend_disconnects);
+        inline for (@typeInfo(Timings).@"struct".field_names) |name| @field(totals.timings, name).merge(@field(d.timings, name));
+    }
+
+    var report: @import("report.zig").Report = .{ .sink = log.sink };
+    if (json) {
+        if (owners.len > 1) log.snapshotDetail("pool_totals", .{ .handshakes = totals.staged, .workers_under_pressure = totals.pressured });
+        log.snapshotDetail("rejection_stats", totals.rejections);
+        inline for (@typeInfo(Timings).@"struct".field_names) |name| {
+            const t = @field(totals.timings, name);
+            log.snapshotDetail("timing_stats", .{ .stage = @as([]const u8, name), .samples = t.samples, .total_ms = t.total_ms, .max_ms = t.max_ms, .incomplete = t.incomplete });
+        }
+    } else report.begin(config, counts, owners, &totals, now -| log.started_ms);
+
+    var connect_timeouts: u64 = 0;
     for (0..config.destinationCount()) |i| {
         var row: RouteStats = .{};
         for (owners) |owner| sum(&row, owner.details.routes[i]);
+        connect_timeouts +%= row.connect_timeouts;
         if (row.selected == 0 and row.active == 0) continue;
         // '@' cannot occur in a configured name, even the valid SNI "fallback".
         const label: []const u8 = if (i < config.routes.len) config.routes[i].name.slice() else "@fallback";
-        log.snapshotDetail("route_stats", .{
+        if (json) log.snapshotDetail("route_stats", .{
             .route = label,
             .selected = row.selected,
             .active = row.active,
             .connect_failures = row.connect_failures,
             .connect_timeouts = row.connect_timeouts,
             .prefix_complete = row.prefix_complete,
-        });
+        }) else report.route(label, row);
     }
-    log.snapshot(counts, backend_disconnects);
+    const sockets = Sockets.from(counts, totals.backend);
+    if (json) log.jsonTotals(counts, sockets) else report.finish(counts, &totals, connect_timeouts, sockets);
 }
 
 test "explicit copies own route rows and preserve timing peaks across generations" {

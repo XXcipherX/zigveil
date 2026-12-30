@@ -130,8 +130,9 @@ still uses socket ownership of the single process, independent of verbosity.
 The installer preserves the user's workers value with the rest of the JSON.
 Use the existing pull/recreate/restart workflow; no replicas or supervisor.
 Check the controller's startup worker count after restart. Request SIGUSR1
-and match `worker_stats` with `pool_stats` for each owner. Verify the local
-limits sum to the configured process totals. Size log transport for up to one
-additional `route_stats` record per used destination on each explicit request.
-Confirm one process-wide socket summary per request, including at warn or
-none. Keep log filters compatible with [the socket records](../../README.md#reading-a-sigusr1-snapshot).
+and read the Workers table or match JSON `worker_stats` to `pool_stats`.
+Verify that local limits sum to the configured process totals. Size log transport
+for one row per used destination. At warn or none, expect one text report
+ending in `Other I/O errors` or one JSON `socket_summary` per request.
+Use the [snapshot reference](../../README.md#reading-a-sigusr1-snapshot) for
+log collectors. The text report spans multiple lines.

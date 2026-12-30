@@ -198,11 +198,11 @@ there is no drain window. Failure of one event loop stops its peers. An owner
 without progress for over 30 seconds triggers process exit; Docker/systemd can
 then restart it. These limits are emergency bounds, not normal stop delays.
 
-INFO traffic and explicit totals are process aggregates. SIGUSR1 also emits
-[pool occupancy](#reading-a-sigusr1-snapshot) and `worker_stats` for each
-owner. DEBUG lifecycle/failure records carry `worker`. SIGUSR2 changes every
-worker to the same level before announcing
-the change. Log writes are serialized as complete bounded lines, with no log lock
+INFO traffic and explicit totals are process aggregates. SIGUSR1 shows each
+[worker's pool occupancy](#reading-a-sigusr1-snapshot) in text. JSON also
+includes `worker_stats` for each owner. Worker events include the worker ID.
+SIGUSR2 changes every worker to the same level before announcing the change.
+Log writes are serialized as complete bounded lines, with no log lock
 on recv/send/splice. Slow stderr still causes logging backpressure.
 If the reader of a stderr pipe exits, failed log writes are dropped and the
 daemon continues serving.
@@ -679,24 +679,23 @@ The banner does not report current load.
 | `debug` | Info plus one final record per admitted connection: ID, lifetime, configured route, final phase/reason and exact socket side/operation/errno |
 | `none` | No automatic daemon output |
 
-Periodic text summaries show active connections, average forwarding rates and
-cumulative traffic since this process started. `up` means client → backend;
-`down` means backend → client, summed across all connections. Totals count successful
-forwarded bytes, including the original hello and excluding a generated PROXY header.
-Rates use the actual elapsed monotonic time. The `avg(...)` label rounds the window
-to whole seconds (at least 1s), so small scheduling variations still show `avg(30s)`
-at the default interval. Units use B/KiB/MiB/GiB and two decimal places for scaled totals and
-rates. A restart resets totals. Unchanged traffic and active counts produce no
-repeated text summary, including when established connections remain idle. For example:
+Periodic INFO shows live connections and the number of new TCP accepts in the
+window. `New 84/30s` includes accepts later rejected, even connections which
+closed without transferring data. The window label rounds to whole seconds
+(minimum 1s). Rates divide byte deltas by the actual elapsed monotonic time.
+`↑` means client to backend, `↓` means backend to client. Totals include the
+original hello and exclude generated PROXY headers. No text summary repeats
+when active count, accepts and traffic are unchanged.
 
 ```text
-2026-10-11T13:17:27Z INFO  stats | active=59 | avg(30s): up=30.84KiB/s down=1.05MiB/s | total: up=148.24MiB down=12.43GiB
-2026-10-11T13:17:28Z WARN  warnings | connect_failures=2 | last: cause=connect_failures phase=connect backend=192.0.2.10:443 errno=111(CONNREFUSED)
+2026-10-11T13:17:27Z INFO  Active 59 | New 84/30s | ↑ 30.84 KiB/s  ↓ 1.05 MiB/s | Total ↑ 148.24 MiB  ↓ 12.43 GiB
+2026-10-11T13:17:28Z WARN  Worker 1 | IP handshake limit 3 rejected
+2026-10-11T13:17:28Z WARN  Worker 0 | Connect failures 2 | last connect 192.0.2.10:443 · ECONNREFUSED (111)
 ```
 
-Warning/error counts are combined into at most one message per severity per second,
-independently of the summary interval. Counts cover the whole batch; `last:` identifies
-only its most recent event, with the phase, selected backend and errno where available.
+Each worker combines warnings and errors into at most one regular message per
+severity per second. Counts cover the whole batch. `last` identifies only the
+most recent event's cause, phase, backend and errno where applicable.
 Shutdown and level changes flush pending counts. Connect and unsent-prefix timeouts
 warn separately. Hello and ordinary idle timeouts, malformed/unknown names, resets
 and broken pipes remain available in diagnostic totals and DEBUG close records;
@@ -704,19 +703,19 @@ they produce no routine WARN or INFO failure fields. They still close the affect
 stream when fatal and remain in their original counters. Their severity does not
 establish which application caused them. Ordinary FIN has no warning.
 
-DEBUG emits one close record with the configured route (or `fallback`/`unselected`),
-lifetime, setup timings and final phase
-`hello`, `connect`, `prefix`, `relay` or idle timeout `idle`. A partial hello that
-expired before selecting fallback adds `hello_timeout=true`. Logs contain lifecycle
-metadata, never payloads, ClientHello contents or client IPs.
+DEBUG emits one close record per admitted connection, including the worker-local
+ID, configured route, lifetime, reason, phase and setup timings. Text uses
+`@fallback` and `@unselected` for special destinations. A partial hello that
+expired before selecting fallback adds `hello timeout → fallback`. JSON keeps
+the original message keys including `hello_timeout=true`. No client addresses,
+payloads or untrusted SNI values are logged.
 
 ```text
-2026-10-11T13:17:29Z DEBUG connection id=3145732 | closed | duration=42.315s | route=example.com | reason=io_error phase=relay backend=192.0.2.10:443 side=backend operation=socket_error errno=32(PIPE) | hello_ms=17 connect_ms=3 prefix_ms=0 staging_ms=20
+2026-10-11T13:17:29Z DEBUG Worker 0 | #3145732 | example.com | 42.315s | io error · relay 192.0.2.10:443 · backend socket · EPIPE (32) | hello 17ms connect 3ms prefix 0ms staging 20ms
 ```
 
-`SIGUSR1` requests [diagnostic details](#reading-a-sigusr1-snapshot) and
-cumulative totals, even at `none`. Text groups related counters and keeps
-zeros in the socket summary and disconnect rows for comparison.
+`SIGUSR1` requests a [statistics report](#reading-a-sigusr1-snapshot) even at
+`none`. Use `"log_format": "json"` for log collectors and existing scripts.
 JSON keeps the complete original `stats` object
 including zero fields and exact byte counts for explicit, periodic and final
 reports. Ordinary log messages retain `time`, `level`, `event` and `message`.
@@ -743,12 +742,46 @@ sudo docker kill --signal=USR2 zigveil
 
 ### Reading a SIGUSR1 snapshot
 
-The following details appear only on request. Text prints a label followed
-by `key=value` pairs. JSON emits one typed object per line before the existing
-`stats` object. Select records by `event`. A snapshot can span many
-lines, especially with a large route table. Allow stderr to drain between
-requests. Counters and peaks cover the current process lifetime across log
-level changes.
+Text starts with a UTC timestamp, monotonic uptime and process totals. Use
+`Workers` to compare each owner's current use, peak, limit and accepted or
+rejected counts. A busy staging pool also shows how many slots are reading
+the hello, connecting or sending the prefix. Enabled adaptive admission shows
+the current mode and transitions for each worker. Here is a shortened example.
+
+```text
+  ┌─ Zigveil Statistics ─────────────────── 2026-10-11 13:17:30 UTC
+  │  Uptime       2h 17m 30s
+  │
+  ├─ Overview
+  │  Active       59 / 1024    Handshakes  0 / 256
+  │  Accepted     12000    Routed  11950    Closed  11929
+  │  Rejected     12 (0.10%)
+  │  Traffic      ↑ 148.24 MiB  ↓ 12.43 GiB
+  │
+  ├─ Workers
+  │           Connections          Handshakes
+  │           Now   Peak    Max    Now   Peak    Max   Accepted   Rejected
+  │  W0        31     85    512      0     41    128       6050          8
+  │  W1        28     96    512      0     42    128       5950          4
+```
+
+`Rejected` is a share of accepted TCP sockets. SNI and fallback shares use
+`Routed`. `Avg` is the cumulative stage mean in milliseconds, including incomplete
+samples. A dash means no denominator. `Fail` and `Timeout` in the routes table
+refer to backend connection setup. `Prefix sent` counts full initial writes.
+
+`Timeouts` counts deadline events. `Empty` means zero client bytes at hello
+expiry. `Partial` means some bytes arrived but classification was still pending.
+With fallback enabled this same count also appears under Routing. One connection
+can use fallback after a partial hello timeout and later hit a connect, prefix or
+idle deadline. The total therefore cannot be interpreted as dropped connections.
+A socket ETIMEDOUT is accounted for separately. Uptime, rounded percentages,
+means and the deadline breakdown are text presentation features.
+
+JSON retains its event names, field types, exact totals and worker records.
+The following JSON details precede `stats` on request. Select by `event`.
+Allow stderr to drain between requests. Counters and peaks cover the current
+process lifetime across verbosity changes.
 
 | Event | What to read |
 | --- | --- |
@@ -795,27 +828,31 @@ and socket connect errors, `connect_timeouts` counts proxy dial deadlines and
 `prefix_complete` counts fully forwarded prefixes. Routes sharing a backend
 stay separate. A completed prefix says nothing about the later TLS outcome.
 
-**Socket errors.** An example from a text snapshot with timestamps omitted
-shows ten fatal I/O outcomes across both sockets.
+**Socket errors.** This example shows ten fatal I/O outcomes across both sockets.
 
 ```text
-socket summary io_errors=10 resets_and_pipes=9 remaining=1
-client disconnects connection_resets=2 broken_pipes=6
-backend disconnects connection_resets=1 broken_pipes=0
-remaining causes socket_timeouts=1
-client socket client_write_errors=6 client_socket_errors=2
-backend socket backend_read_errors=1 backend_socket_errors=1
+  ├─ Disconnects  9
+  │                Reset   Broken pipe      Total
+  │  Client            2             6          8
+  │  Backend           1             0          1
+  │
+  ├─ I/O errors   10 including disconnects
+  │                 Read    Write   Shutdown   Socket
+  │  Client            0        6          0        2
+  │  Backend           1        0          0        1
+  │  Socket timeout         1
+  │
+  └─ Other I/O errors  1
 ```
 
 Eight resets or broken pipes occurred on client sockets and one on a backend
-socket. The tenth outcome was a socket timeout. The last two lines describe
-the operations for those same ten events. Count each event once.
+socket. The tenth outcome was a socket timeout. The operation rows describe
+those same ten events. Count each event once.
 
-Text always prints `socket summary`. If either side recorded a reset or broken
-pipe, both disconnect rows appear. `remaining causes` lists only nonzero
-[causes](#clienthello-and-security-limits) outside those two. JSON always
-emits all three socket records on SIGUSR1, including zeros. The original
-`stats` object still contains every cause and operation.
+Text always ends with `Other I/O errors`, equivalent to JSON `remaining`.
+If either side recorded a reset or broken pipe, both disconnect rows appear.
+JSON always emits all three socket records on SIGUSR1, including zeros. The
+original `stats` object still contains every cause and operation.
 
 Compare changes between snapshots around a workload. The side identifies
 where Zigveil observed the error. It cannot establish who initiated the

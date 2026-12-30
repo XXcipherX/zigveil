@@ -128,7 +128,8 @@ Runtime logging uses the single-owner Logger, not std.log's global settings or
 stderr mutex. Multi-worker mode serializes complete bounded lines with its own cold
 futex Writer; it does not share mutable Logger state. Keep raw counters separate from fixed failure batches and the traffic
 baseline. Divide wrapping byte deltas by actual monotonic elapsed time; keep
-cumulative totals intact and suppress unchanged active/traffic gauges. A zero-time
+cumulative totals intact and use `-%` for new accepts. Suppress text when
+accepts, active count and both byte totals are unchanged. A zero-time
 summary retains its pending window rather than fabricating a rate. Non-exhaustive
 errno names use `std.enums.tagName(E, value)` with UNKNOWN fallback, never unchecked
 `@tagName`. Keep the batch's last-event context explicit. DEBUG stores acceptance time,
@@ -136,7 +137,7 @@ config-owned route and final phase only at lifecycle boundaries. Validate
 none/error/warn/info/debug and text/json before any startup resolution. Keep SIGUSR2 in the signalfd mask;
 explicit snapshots and --check bypass automatic verbosity. Escape message control
 bytes and preserve fixed-buffer worst-case bounds, including max-u64 byte units.
-For flat SIGUSR1 details, keep the same reflected fields in both formats.
+For flat JSON SIGUSR1 details, preserve the reflected fields and order.
 `std.json.Stringify` writes to `std.Io.Writer.fixed`. Count punctuation and
 the trailing newline when proving bounds. Only canonical ASCII route names
 or fixed labels fit the unescaped string bound. A new string source needs
@@ -144,8 +145,11 @@ its own length and escaping analysis. Copy route slices with `@memcpy` into
 distinct, equally sized storage before the release store.
 Use `+%` and `-%` for the socket summary and per-errno client complements.
 Test each side for nonzero fields when suppressing empty text rows because
-the sum can wrap to zero. Keep the text title and JSON identifier within
-the compile-time size bound.
+the sum can wrap to zero. Keep batch labels within the compile-time size bound.
+Use u128 intermediates for hundredths and guard zero denominators. A failed
+`std.mem.print` can leave partial bytes. Flush only the complete used prefix
+of a report buffer, then format the entire row again. A small name count does
+not imply a small report. Test maximum DNS names and counter widths.
 
 Linux accept4 may return pending per-connection network errors. Continue only
 within the accept budget; back off for fd/memory pressure and propagate fatal

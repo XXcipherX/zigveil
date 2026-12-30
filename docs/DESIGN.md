@@ -104,6 +104,7 @@ Choosing explicit N at startup keeps the default behavior predictable.
 | `per_ip.zig` | Optional process-wide admission table and token accounting |
 | `admission.zig` | Worker-local occupancy, peaks and optional pacing |
 | `observability.zig` | Lifecycle timings, rejection causes, indexed route rows and explicit snapshots |
+| `report.zig` | Bounded text rendering of the process-wide SIGUSR1 report |
 | `linux_io.zig` | Socket/clock/address syscall boundary and diagnostics |
 | `relay_pipe.zig` | Owner-local pipe handles and callback-local borrowed debt |
 | `runtime.zig` | Multi-owner startup gate, signal coordination, snapshots, stop/join |
@@ -635,21 +636,23 @@ resolve HEAD through external worktrees or packed refs. Compiled artifacts
 remain cacheable. The daemon needs no Git executable, source tree or CPU probe.
 
 Default text output has UTC timestamps, aligned severity labels and human-readable
-byte volumes. Text INFO contains the current active gauge, cumulative original-stream
-up/down bytes since startup, and average up/down rates. Rate numerators use wrapping
-byte-counter differences; denominators use actual monotonic elapsed milliseconds,
-including when the event loop wakes late. Only the avg label rounds to whole seconds,
+byte volumes. Text INFO contains the current active gauge, new accepts, cumulative
+original-stream bytes and average rates in each direction. Accept and byte deltas
+wrap with their counters. Rate denominators use actual monotonic elapsed milliseconds,
+including when the event loop wakes late. Only the `New` window label rounds to whole seconds,
 with a minimum of 1s; DEBUG connection lifetimes retain millisecond precision.
 Scaled totals and rates have two decimals.
-Unchanged traffic/active gauges suppress the line even with live idle connections.
+Unchanged accepts, traffic and active count suppress the line even with live idle
+connections. An accept followed by immediate close is still a new connection.
 JSON periodic stats still observe changes in all original counters.
 
 Server records warning/error events only on admission failures and teardown. Fixed
 batches distinguish backend connect failure, connect/prefix expiry, the exhausted
 connection/handshake pool, accept and epoll pressure, socket setup, unsupported
 metadata and network I/O failure. One grouped line per severity is emitted at most
-once per second. Its counts cover all events, while `last:` describes only the most
-recent event's phase/endpoint/errno. Batch storage is independent of route count.
+once per second. Its counts cover all events. The optional last context applies
+only to the most recent event. A single admission limit with no further context
+needs just its label and count. Batch storage is independent of route count.
 Hello/idle expiry, invalid or unknown names, ECONNRESET and EPIPE remain in full
 diagnostics/debug, without automatic warnings. Other unexpected I/O errors and zero
 writes remain ERROR. No reset-count threshold escalates their severity.
@@ -670,11 +673,14 @@ The ID is the generation-tagged client token, so reused slots remain distinguish
 Route pointers refer to immutable config that outlives Server; no staged name or
 payload slice survives. No new successful recv/send/splice bookkeeping is needed.
 SIGUSR1 bypasses the verbosity threshold because it is an explicit diagnostic.
-Text cause and operation groups omit zero fields. The socket summary and
-visible disconnect rows retain zeros. JSON retains the complete existing
-`stats` schema.
+Text prints an overview first, followed by worker shares, admission, routing,
+timings, used routes, deadlines and socket outcomes. Uptime uses the monotonic
+start recorded once by `Logger.begin`. Level changes reset only activity
+baselines and pending batches. Means and percentages use u128 intermediates
+with integer rounding to hundredths. A zero denominator renders as a dash.
+The JSON event stream retains its existing schema, order and exact byte counters.
 
-Messages are bounded to 768 bytes and output lines to 4800. Counter groups have
+Routine messages are bounded to 768 bytes and output lines to 4800. Counter groups have
 compile-time maximum-width bounds; JSON/text escaping prevents newlines and control
 bytes from forging events or terminal controls. The line bound covers six-byte JSON
 escapes for every message byte. Byte-unit arithmetic remains safe at maximum u64.
@@ -710,10 +716,18 @@ sum from `io_errors`. All arithmetic wraps modulo 2^64. This needs no extra
 probe, per-connection storage or work on successful transfers.
 
 The explicit JSON events `socket_summary`, `client_disconnects` and
-`backend_disconnects` precede `stats`. Text uses the same fields with spaced
-labels and omits the pair of disconnect rows when both sides are empty.
-The six remaining causes and both complete operation groups retain sparse
-text output. Periodic and final reporting use the original counters alone.
+`backend_disconnects` precede `stats`. Text omits the disconnect table when
+both sides are empty. It shows the operation breakdown for nonzero I/O totals,
+lists other nonzero causes and always ends with the remaining count.
+Periodic and final reporting use the original counters alone.
+
+Four u64 counters per owner and requested copy track empty and partial hello,
+prefix and idle expiries. The connect count already exists on every destination
+row and is summed during the route pass. A partial hello expiring with fallback
+is counted on the first selection transition, including immediate dial failure.
+A later connect, prefix or idle timeout is a separate event. Without fallback
+the terminal hello phase and staged length distinguish empty and partial input.
+No deadline accounting runs in the relay pump.
 
 [NGINX Stream](https://nginx.org/en/docs/stream/ngx_stream_upstream_module.html#variables)
 separates upstream connect time from session duration. Zigveil measures the
@@ -748,6 +762,13 @@ generation before issuing another command. Final teardown can free live rows
 without invalidating requested copies. Single-owner mode reads local data
 directly. A request takes O(N × D) work and emits at most one line per used
 destination. Periodic reporting and level changes never traverse the rows.
+
+Text uses the same acquired worker counts and details as JSON. It renders
+complete lines into a 4096-byte stack buffer, flushing only the complete prefix
+before retrying a row that did not fit. No route list is built for display.
+The worker writer serializes each block. Concurrent events can appear between
+blocks of a large report. Only fixed labels, numeric values and canonical ASCII
+names enter these lines. Names are printed in full in the final column.
 
 ## Optional TCP liveness
 

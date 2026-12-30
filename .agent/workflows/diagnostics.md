@@ -30,14 +30,15 @@ Read `Admission` alongside `Resources`. `Per-IP` limits apply across all
 workers. With `rate only` there are no per-IP concurrency limits. `Rate`
 appears only for a positive rate and includes the effective burst. The two
 `Adaptive` percentages indicate pressure entry and recovery before rounding
-to each worker's pool sizes. Look for `admission_paced` in grouped warnings
-to confirm that pacing actually refused a connection.
+to each worker's pool sizes. Look for `Adaptive refusals` in text or
+`admission_paced` in JSON to confirm that pacing actually refused a connection.
 
 Use an explicit PID for each process. Default info/text logs show lifecycle events,
-active connections, cumulative up/down traffic and rates over the actual displayed
-interval. Unchanged active/traffic gauges are quiet, including live idle connections.
-Warning/error groups use independent one-second batches; counts cover the batch,
-while `last:` describes only its most recent event. Connect/prefix timeouts and
+active connections, new TCP accepts and cumulative traffic. `New N/30s` includes
+rejections and connections gone by the next tick. Rates use the actual elapsed
+window in milliseconds. Text stays quiet when accepts, active count and both
+byte totals are unchanged. Each worker groups failures by severity once per
+second. Any `last` context applies only to the last event. Connect/prefix timeouts and
 admission/resource pressure warn. Hello and idle timeout observations stay diagnostic.
 SIGUSR1 requests cumulative grouped totals, or complete JSON with log_format json,
 even at log_level none. SIGUSR2 cycles info/debug/none/error/warn and confirms the
@@ -47,8 +48,9 @@ metadata, without payloads or client IPs. Changing
 verbosity does not reset counters or replay previously muted failures.
 No packet logging or admin listener is available.
 
-With multiple workers, INFO and raw stats are process aggregates; SIGUSR1 also
-emits worker_stats. DEBUG records contain worker identity, which scopes local
+With multiple workers, INFO and raw stats are process aggregates. SIGUSR1
+shows the Workers table in text or `worker_stats` in JSON. DEBUG records
+contain worker identity, which scopes local
 connection IDs. Each owner has its own failure batch. SIGUSR2 is announced only
 after all owners acknowledge the absolute level. Live captures have nearby
 sampling times; final totals after joins include all cleanup. Do not add errno
@@ -61,6 +63,13 @@ control. Stop watchdogs remain the final external bound.
 ## Reading lifecycle details
 
 Take two SIGUSR1 snapshots from the same process, allowing each to finish.
+Text begins with `Zigveil Statistics`, UTC and monotonic uptime. Start with
+Overview, then compare local peaks to the limits on each W row. `Avg` is the
+lifetime mean in milliseconds including incomplete attempts. A dash means
+no samples or an undefined percentage. Look at `Timeouts` for a breakdown.
+One partial hello expiry forwarded to fallback counts once even though it also
+appears in Routing. The same session can then hit another deadline. Check
+`Other I/O errors` at the end of the report.
 Filter JSON by `event`. The [snapshot reference](../../README.md#reading-a-sigusr1-snapshot)
 defines the typed records and text fields. Match `pool_stats.worker` with the
 ID inside `worker_stats`. Compare local peaks to local limits. Never add peaks.
@@ -131,11 +140,11 @@ or a failed client peer/local endpoint query for PROXY v2; it is not proof that
 recv/send failed. Each event increments one operation and one cause, so
 sum each dimension separately against `io_errors`.
 
-Start with `socket summary` (`socket_summary` in JSON). The sum of
+Use the text Disconnects and I/O errors tables or JSON `socket_summary`. The sum of
 `resets_and_pipes` and `remaining` equals `io_errors`. Read both disconnect
 rows to locate ECONNRESET and EPIPE. Text omits the pair when all four
 values are zero. JSON always includes `client_disconnects` and
-`backend_disconnects` on SIGUSR1. `remaining causes` groups nonzero
+`backend_disconnects` on SIGUSR1. The text report lists nonzero
 `not_connected`, `connection_aborts`, `socket_timeouts`, `network_errors`,
 `other_io_errors` and `zero_writes`. The client and backend operation rows
 still cover every fatal I/O event. Compare deltas from the same process

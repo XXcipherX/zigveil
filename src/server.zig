@@ -465,7 +465,7 @@ pub const Server = struct {
             self.log.closed(.{
                 .id = self.pool.token(index, false),
                 .lifetime_ms = self.now_ms -| slot.conn.accepted_ms,
-                .route = if (slot.conn.route) |route| route.name.slice() else if (slot.conn.fallback) "fallback" else "unselected",
+                .route = if (slot.conn.route) |route| route.name.slice() else if (slot.conn.fallback) "@fallback" else "@unselected",
                 .reason = @tagName(slot.conn.reason),
                 .context = context,
                 .zero_write = zero_write,
@@ -502,7 +502,7 @@ pub const Server = struct {
                 else => return error.SignalReadFailed,
             }
             if (info.signo == @backingInt(linux.SIG.USR1)) {
-                observations.snapshot(self.log, self.config, &self.counts, &.{.{ .active = self.counts.active, .details = &self.details }});
+                observations.snapshot(self.log, self.config, &self.counts, &.{.{ .counts = &self.counts, .details = &self.details }}, now);
                 if (metrics.enabled) {
                     var storage: [metrics.capacity]u8 = undefined;
                     net.printBytes(self.io.metrics.snapshot(&storage));

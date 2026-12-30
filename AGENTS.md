@@ -39,8 +39,8 @@ Read the relevant project guides before changing behavior:
     Keep ECONNRESET and EPIPE in `io_errors`. On SIGUSR1 split these two causes
     by observed socket side. Derive client counts and `remaining` from the same
     generation as the backend subset. Keep benchmark checks on full `io_errors`.
-12. Filter logs before formatting. Text INFO shows cumulative traffic and rates over
-    actual monotonic elapsed time; DEBUG emits one close record with lifetime and
+12. Filter logs before formatting. Text INFO shows new accepts, cumulative traffic
+    and rates over actual monotonic elapsed time. DEBUG emits one close record with lifetime and
     configured route. No payloads or client IPs. Preserve grouped warning rate limits,
     hello/idle versus connect/prefix severity, idle suppression, explicit snapshots
     and the complete unchanged JSON counter schema.
@@ -89,7 +89,10 @@ Read the relevant project guides before changing behavior:
     timestamps and count each staging return and rejection cause exactly once.
     Keep peaks local, route keys limited to configured indices and fallback,
     and requested route copies alive through join. Preserve the existing
-    `stats`, `worker_stats` and optional `dataplane` records. No slot scans,
+    JSON `stats`, `worker_stats` and optional `dataplane` records. Count a partial
+    hello expiry at fallback selection even if a later deadline closes the same
+    session. Keep uptime independent of level changes. Stream text reports in
+    bounded writes between whole rows, using only configuration-owned labels. No slot scans,
     payload counters, shared log locks or clock reads on behalf of diagnostics
     in the relay pump.
 

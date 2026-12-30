@@ -277,6 +277,7 @@ if __name__ == "__main__":
         "test_snapshot_separates_static_routes_from_fallback_and_live_hello",
         "test_per_ip_stage_connection_and_address_lifetimes",
         "test_text_startup_banner_matches_binary_and_process_config",
+        "test_text_report_tracks_both_deadlines_across_level_change",
         "test_json_startup_preserves_filtered_events",
         "test_byte_preservation_fragmentation_and_large_pq_shaped_prefix",
         "test_unknown_missing_invalid_and_fallback",
