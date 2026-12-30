@@ -179,7 +179,7 @@ pub const Connection = struct {
     }
 
     fn inspect(self: *Connection, io: anytype, config: *const Config, now: u64, counts: *Counters) void {
-        const stage = self.stage.?[Config.stageHeadroom(config.raw.value)..];
+        const stage = self.stage.?[config.stageHeadroom()..];
         const inspect_limit = @min(stage.len, hello.max_wire_bytes);
         var calls: usize = 0;
         while (calls < 64) : (calls += 1) {
@@ -238,9 +238,10 @@ pub const Connection = struct {
         if (fallback) counts.fallback_routed +%= 1;
 
         // Keep the received prefix in place and skip any unused header space.
-        var prefix_start = Config.stageHeadroom(config.raw.value);
+        var prefix_start = config.stageHeadroom();
         if (prefix_start != 0) {
-            if (fallback) {
+            const send_proxy = if (self.route) |route| route.proxy_v2 else config.raw.value.fallback_proxy_protocol == 2;
+            if (send_proxy) {
                 var header: [proxy_protocol.max_header_bytes]u8 = undefined;
                 const n = switch (io.prepareProxyHeader(self.client, &header)) {
                     .ok => |n| n,

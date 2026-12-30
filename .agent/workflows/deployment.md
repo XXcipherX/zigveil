@@ -9,11 +9,15 @@ Deployment runs only on an authorized host. The Compose installer can install
 Docker on that host; creating or reviewing the script does not authorize running it.
 
 Fallback is the default pre-routing destination, including classification failure
-and partial input at EOF/deadline. Expose only an intended backend. Enabling
-fallback_proxy_protocol 2 requires a backend listener that consumes PROXY v2
-before TLS/data and trusts the proxy. SNI routes stay raw even if they share that
-endpoint. Preflight reports fallback/PROXY settings and optional staging headroom;
-verify real traffic after configuration changes. Selected backend failures never fail over.
+and partial input at EOF/deadline. Expose only an intended backend.
+Set `routes[].proxy_protocol` or `fallback_proxy_protocol` to 2 only after
+restricting the receiving listener to trusted proxies and configuring it to
+consume PROXY v2 before TLS/data. The header exposes client addresses on the
+backend link. An existing proxy-only port can stay unchanged. Keep raw framing
+for direct clients on listeners that cannot handle both modes. Preflight shows
+the number of opted-in routes when nonzero, fallback settings and total buffer
+bytes. Verify real traffic after switching each route. Selected backend failures
+never fail over.
 
 ## Image publication and Compose
 

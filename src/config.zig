@@ -66,6 +66,7 @@ fn ConfigObject(comptime T: type) type {
 const RawRoute = struct {
     sni: []const u8,
     backend: []const u8,
+    proxy_protocol: u8 = 0,
 
     pub const jsonParse = ConfigObject(@This()).parse;
 };
@@ -119,13 +120,14 @@ pub const Raw = struct {
     pub const jsonParse = ConfigObject(@This()).parse;
 };
 
-pub const Route = struct { name: Name, backend: Address, index: u16 };
+pub const Route = struct { name: Name, backend: Address, index: u16, proxy_v2: bool };
 pub const Config = struct {
     pub const max_workers: u8 = 16;
     raw: std.json.Parsed(Raw),
     listen: Address,
     routes: []Route,
     fallback: ?Address,
+    proxy_v2_routes: usize = 0,
 
     pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Config {
         var resolver: backend_mod.Resolver = .{};
@@ -162,7 +164,6 @@ pub const Config = struct {
         if (raw.tcp_user_timeout_ms > 2147483647) return error.TcpUserTimeoutMustBeZeroTo2147483647Ms;
         if (raw.stats_interval_ms != 0 and raw.stats_interval_ms < 1000) return error.StatsIntervalMustBeZeroOrAtLeast1000Ms;
         if (raw.routes.len > 1024 or (raw.routes.len == 0 and raw.fallback == null)) return error.NeedOneTo1024RoutesOrFallback;
-        if (bufferBytes(raw) > 1024 * 1024 * 1024) return error.BufferReservationExceeds1GiB;
         const listen = switch (backend_mod.Endpoint.parse(raw.listen) catch return error.InvalidListenAddress) {
             .address => |addr| addr,
             .host => return error.InvalidListenAddress,
@@ -171,12 +172,21 @@ pub const Config = struct {
         if (fallback_endpoint) |endpoint| if (endpoint == .address) try validateTarget(listen, endpoint.address);
         const routes = try allocator.alloc(Route, raw.routes.len);
         errdefer allocator.free(routes);
+        var config: Config = .{ .raw = parsed, .listen = listen, .routes = routes, .fallback = null };
         for (raw.routes, 0..) |route, i| {
+            if (route.proxy_protocol != 0 and route.proxy_protocol != 2) return error.RouteProxyProtocolMustBeZeroOrTwo;
             const endpoint = try backend_mod.Endpoint.parse(route.backend);
-            routes[i] = .{ .name = Name.parse(route.sni) catch return error.InvalidRouteHostname, .backend = undefined, .index = @intCast(i) };
+            routes[i] = .{
+                .name = Name.parse(route.sni) catch return error.InvalidRouteHostname,
+                .backend = undefined,
+                .index = @intCast(i),
+                .proxy_v2 = route.proxy_protocol == 2,
+            };
+            if (routes[i].proxy_v2) config.proxy_v2_routes += 1;
             for (routes[0..i]) |previous| if (previous.name.eql(&routes[i].name)) return error.DuplicateRoute;
             if (endpoint == .address) try validateTarget(listen, endpoint.address);
         }
+        if (config.bufferBytes() > 1024 * 1024 * 1024) return error.BufferReservationExceeds1GiB;
         // Validate every name/endpoint before doing any hostname lookup.
         var cache: backend_mod.LookupCache = .empty;
         defer cache.deinit(allocator);
@@ -185,9 +195,9 @@ pub const Config = struct {
             dest.backend = try endpoint.resolve(allocator, &cache, resolver);
             try validateTarget(listen, dest.backend);
         }
-        const fallback = if (fallback_endpoint) |endpoint| try endpoint.resolve(allocator, &cache, resolver) else null;
-        if (fallback) |dest| try validateTarget(listen, dest);
-        return .{ .raw = parsed, .listen = listen, .routes = routes, .fallback = fallback };
+        config.fallback = if (fallback_endpoint) |endpoint| try endpoint.resolve(allocator, &cache, resolver) else null;
+        if (config.fallback) |dest| try validateTarget(listen, dest);
+        return config;
     }
 
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
@@ -206,16 +216,18 @@ pub const Config = struct {
         return null;
     }
 
-    pub fn bufferBytes(raw: Raw) u64 {
-        return @as(u64, raw.max_connections) * 2 * raw.relay_buffer_bytes + @as(u64, raw.max_handshakes) * stageBytes(raw);
+    pub fn bufferBytes(self: *const Config) u64 {
+        const raw = self.raw.value;
+        return @as(u64, raw.max_connections) * 2 * raw.relay_buffer_bytes + @as(u64, raw.max_handshakes) * self.stageBytes();
     }
 
-    pub fn stageHeadroom(raw: Raw) usize {
-        return if (raw.fallback_proxy_protocol == 2) @import("proxy_protocol.zig").max_header_bytes else 0;
+    // The destination is unknown on the first read. All slots share one stride.
+    pub fn stageHeadroom(self: *const Config) usize {
+        return if (self.proxy_v2_routes != 0 or self.raw.value.fallback_proxy_protocol == 2) @import("proxy_protocol.zig").max_header_bytes else 0;
     }
 
-    pub fn stageBytes(raw: Raw) usize {
-        return hello_bytes + stageHeadroom(raw);
+    pub fn stageBytes(self: *const Config) usize {
+        return hello_bytes + self.stageHeadroom();
     }
 };
 
@@ -265,7 +277,8 @@ test "exact canonical routes, missing and unknown names, fallback" {
     try std.testing.expect(config.lookupRoute(&unknown) == null);
     try std.testing.expect(config.lookupRoute(null) == null);
     try std.testing.expect(config.fallback != null);
-    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
+    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), config.bufferBytes());
+    try std.testing.expect(!config.routes[0].proxy_v2);
     try std.testing.expectEqual(@as(u8, 1), config.raw.value.workers);
     try std.testing.expect(!config.raw.value.per_ip.enabled());
     try std.testing.expect(!config.raw.value.adaptive_admission);
@@ -363,7 +376,7 @@ test "workers validate before DNS and do not multiply reservations" {
         \\{"listen":"127.0.0.1:8443","routes":[],"fallback":"127.0.0.1:9443","workers":16}
     );
     defer config.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
+    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), config.bufferBytes());
 }
 
 test "reject unknown keys, duplicate routes, invalid endpoints and resource limits" {
@@ -388,16 +401,31 @@ test "reject unknown keys, duplicate routes, invalid endpoints and resource limi
     }
 }
 
-test "PROXY v2 is optional, requires fallback and reserves only bounded staging headroom" {
+test "route PROXY v2 is independent of fallback and shares bounded stage headroom" {
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"0.0.0.0:443","routes":[
+        \\  {"sni":"a.test","backend":"127.0.0.1:9443","proxy_protocol":2},
+        \\  {"sni":"b.test","backend":"127.0.0.1:9443","proxy_protocol":0},
+        \\  {"sni":"c.test","backend":"127.0.0.1:9443","proxy_protocol":2}
+        \\]}
+    );
+    defer config.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), config.proxy_v2_routes);
+    try std.testing.expect(config.routes[0].proxy_v2 and !config.routes[1].proxy_v2 and config.routes[2].proxy_v2);
+    try std.testing.expectEqual(@as(usize, hello_bytes + 52), config.stageBytes());
+    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024 + 64 * 52), config.bufferBytes());
+}
+
+test "fallback PROXY v2 requires fallback and reserves only bounded staging headroom" {
     var config = try Config.parse(std.testing.allocator,
         \\{"listen":"0.0.0.0:443","routes":[],"fallback":"127.0.0.1:9444","fallback_proxy_protocol":2}
     );
     defer config.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, hello_bytes + 52), Config.stageBytes(config.raw.value));
-    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024 + 64 * 52), Config.bufferBytes(config.raw.value));
+    try std.testing.expectEqual(@as(usize, hello_bytes + 52), config.stageBytes());
+    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024 + 64 * 52), config.bufferBytes());
     config.raw.value.fallback_proxy_protocol = 0;
-    try std.testing.expectEqual(@as(usize, hello_bytes), Config.stageBytes(config.raw.value));
-    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), Config.bufferBytes(config.raw.value));
+    try std.testing.expectEqual(@as(usize, hello_bytes), config.stageBytes());
+    try std.testing.expectEqual(@as(u64, 132 * 1024 * 1024), config.bufferBytes());
     const invalid = [_][]const u8{
         \\{"listen":"0.0.0.0:443","routes":[{"sni":"example.com","backend":"127.0.0.1:9443"}],"fallback_proxy_protocol":2}
         ,
@@ -509,6 +537,19 @@ const TestResolver = struct {
         return addr;
     }
 };
+
+test "route PROXY validation and buffer accounting precede DNS" {
+    var resolver: TestResolver = .{ .target = try Address.parseLiteral("203.0.113.10:1") };
+    try std.testing.expectError(error.RouteProxyProtocolMustBeZeroOrTwo, Config.parseWithResolver(std.testing.allocator,
+        \\{"listen":"0.0.0.0:443","routes":[{"sni":"a.test","backend":"backend:443","proxy_protocol":1}]}
+    , &resolver));
+    // Two 64 KiB stages and 8191 pairs of 64 KiB rings already fill 1 GiB.
+    try std.testing.expectError(error.BufferReservationExceeds1GiB, Config.parseWithResolver(std.testing.allocator,
+        \\{"listen":"0.0.0.0:443","max_connections":8191,"max_handshakes":2,
+        \\ "routes":[{"sni":"a.test","backend":"backend:443","proxy_protocol":2}]}
+    , &resolver));
+    try std.testing.expectEqual(@as(usize, 0), resolver.calls);
+}
 
 test "host routes and fallback resolve at startup and retain only numeric endpoints" {
     var resolver: TestResolver = .{ .target = try Address.parseLiteral("203.0.113.10:1") };

@@ -19,8 +19,9 @@ kill -USR2 "$PID"
 Check the latest text banner for the release, eight-digit source revision,
 compiled CPU profile and optimization mode, UTC startup time, listener and
 process limits. It also appears at warn and error. The `Buffers` value includes
-PROXY v2 headroom before rounding. Use `--check` for the exact reservation in
-bytes. The banner describes startup settings only. Use SIGUSR1 for current
+PROXY v2 headroom before rounding. The SNI suffix `PROXY v2 on N` counts enabled
+named routes only and is omitted at zero. Fallback framing appears separately.
+Use `--check` for the exact reservation in bytes. Use SIGUSR1 for current
 totals. JSON keeps level-filtered started events. With
 none or rotated logs use `docker exec zigveil /usr/local/bin/zigveil --version`
 to inspect the installed binary in the running container.
@@ -118,8 +119,10 @@ expiry closes. Classifier counters are observations, not necessarily drops. Debu
 proxy_metadata_failed identifies unsupported endpoint metadata. Actual PROXY
 address-query errors retain client_socket_errors and their exact errno cause;
 they do not log addresses or header contents. Known-SNI backend failure never
-reroutes to fallback. Verify that a PP-enabled backend consumes the preamble before
-TLS/data when debugging immediate backend disconnects.
+reroutes to fallback. For immediate disconnects, compare the selected route's
+`proxy_protocol` or the fallback's `fallback_proxy_protocol` with the listener.
+A PROXY listener must read the preamble before TLS/data. A completed prefix
+alone cannot confirm that the backend understood it.
 
 For `io_errors`, use the [README counter tables](../../README.md#clienthello-and-security-limits).
 `client_*` / `backend_*` name the actual socket: a forward send is a backend write,

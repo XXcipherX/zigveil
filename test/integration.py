@@ -540,6 +540,35 @@ class Integration(unittest.TestCase):
             self.assertEqual(2, counts["timeouts"])
             self.assertEqual(fds, len(os.listdir(f"/proc/{proxy.process.pid}/fd")))
 
+    def test_route_proxy_v2_mixed_framing_and_reuse(self):
+        # Echo even the header so the same endpoint can expose any leaked framing.
+        for ipv6 in (False, True):
+            with self.subTest(ipv6=ipv6), Origin() as origin:
+                listen = f"[::]:{free_port(True)}" if ipv6 else f"0.0.0.0:{free_port()}"
+                routes = [{"sni": "framed.example.com", "backend": origin.address, "proxy_protocol": 2},
+                          {"sni": "example.com", "backend": origin.address, "proxy_protocol": 0}]
+                with Daemon(origin.address, listen=listen, routes=routes, fallback=origin.address,
+                            max_connections=1, max_handshakes=1) as proxy:
+                    total = 0
+                    for name, framed in (("Framed.Example.com", True), ("example.com", False),
+                                         (None, False), ("framed.example.com", True)):
+                        with proxy.connect() as client:
+                            header = proxy_v2_header(client.getsockname(), client.getpeername(), ipv6) if framed else b""
+                            wire = hello(name, fragment=13) + b"opaque bytes"
+                            total += len(wire)
+                            client.sendall(wire)
+                            client.shutdown(socket.SHUT_WR)
+                            self.assertEqual(header + wire, all_bytes(client))
+                        self.assert_clean_drain(proxy)
+                    counts = proxy.snapshot()
+                    self.assertEqual(total, counts["bytes_client_to_backend"])
+                    self.assertEqual(4, counts["routed"])
+                    self.assertEqual(1, counts["fallback_routed"])
+                    if DIAGNOSTICS:
+                        values, = proxy.records("dataplane")
+                        self.assertEqual(2, values["getpeername"])
+                        self.assertEqual(2, values["getsockname"])
+
     def test_fallback_proxy_v2_exact_socket_addresses_and_reused_slots(self):
         for ipv6 in (False, True):
             records = []
@@ -890,6 +919,13 @@ class Integration(unittest.TestCase):
                               "Connections  32", "Handshakes   16", "Buffers      5 MiB reserved",
                               "Timeouts     hello 250ms · connect 5s · idle disabled"):
                     self.assertIn("  │  " + field, lines)
+
+        routes = [{"sni": "example.com", "backend": "192.0.2.1:443"},
+                  {"sni": "framed.example.com", "backend": "192.0.2.2:443", "proxy_protocol": 2}]
+        with Daemon("192.0.2.1:443", routes=routes, log_format="text", log_level="warn") as proxy:
+            proxy.wait_for(lambda: "SIGUSR1 for statistics" in proxy.logs())
+            self.assertIn("SNI          2 routes · PROXY v2 on 1\n", proxy.logs())
+            self.assertIn("Fallback     disabled\n", proxy.logs())
 
     def test_json_startup_preserves_filtered_events(self):
         for level in ("error", "warn", "info", "debug", "none"):
@@ -1367,7 +1403,7 @@ class Integration(unittest.TestCase):
                     client.sendall(b"encrypted payload")
                     self.assertEqual(b"encrypted payload", client.recv(1024))
 
-    def test_real_tls_fallback_after_proxy_v2_and_raw_known_route(self):
+    def test_real_tls_raw_route_and_proxy_v2_on_route_and_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             cert = str(Path(directory) / "cert.pem")
             key = str(Path(directory) / "key.pem")
@@ -1388,8 +1424,10 @@ class Integration(unittest.TestCase):
                 tls_echo(sock)
 
             with Origin(tls_echo) as normal, Origin(framed_tls) as fallback:
-                with Daemon(normal.address, fallback=fallback.address, fallback_proxy_protocol=2) as proxy:
-                    for name in ("unknown.example.com", None, "example.com"):
+                routes = [{"sni": "example.com", "backend": normal.address},
+                          {"sni": "framed.example.com", "backend": fallback.address, "proxy_protocol": 2}]
+                with Daemon(normal.address, routes=routes, fallback=fallback.address, fallback_proxy_protocol=2) as proxy:
+                    for name in ("unknown.example.com", None, "framed.example.com", "example.com"):
                         with proxy.connect() as client:
                             expected = proxy_v2_header(client.getsockname(), client.getpeername())
                             with client_context.wrap_socket(client, server_hostname=name) as encrypted:
@@ -1398,9 +1436,9 @@ class Integration(unittest.TestCase):
                                 self.assertEqual(payload, exact(encrypted, len(payload)))
                             if name != "example.com":
                                 self.assertEqual(expected, records[-1])
-                    self.assertEqual(2, len(records))
+                    self.assertEqual(3, len(records))
                     counts = proxy.snapshot()
-                    self.assertEqual(3, counts["routed"])
+                    self.assertEqual(4, counts["routed"])
                     self.assertEqual(2, counts["fallback_routed"])
                     self.assertEqual(1, counts["unknown_sni"])
                     self.assertEqual(1, counts["missing_sni"])
@@ -1424,11 +1462,14 @@ class Integration(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"fallback=true fallback_proxy_protocol=2", result.stderr)
             self.assertIn(b"buffers=655464 bytes", result.stderr)  # Two 52-byte PROXY v2 reservations.
+            self.assertNotIn(b"PROXY v2 SNI routes=", result.stderr)
+            config["routes"] = [{"sni": "example.com", "backend": "127.0.0.1:9444", "proxy_protocol": 2}]
             config.update(workers=2, per_ip={"max_connections": 3}, adaptive_admission=True)
             path.write_text(json.dumps(config), encoding="utf-8")
             result = subprocess.run([BINARY, "--check", str(path)], capture_output=True, timeout=5)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn(b"buffers=655464 bytes", result.stderr)
+            self.assertIn(b"PROXY v2 SNI routes=1", result.stderr)
             self.assertRegex(result.stderr, rb"per-IP table=[1-9]\d* bytes")
             self.assertIn(b"adaptive admission enabled per worker", result.stderr)
             config["unexpected_key"] = True
@@ -1443,6 +1484,8 @@ class Integration(unittest.TestCase):
             path = Path(directory) / "config.json"
             base = {"listen": f"127.0.0.1:{free_port()}", "routes": [], "fallback": "127.0.0.1:9444"}
             invalid = [{**base, "fallback_proxy_protocol": value} for value in (1, 3, -1, 256, True)]
+            invalid += [{**base, "routes": [{"sni": "example.com", "backend": base["fallback"], "proxy_protocol": value}]}
+                        for value in (1, 3, -1, 256, 2.0, True, None, "2")]
             invalid += [{"listen": base["listen"], "routes": [{"sni": "example.com", "backend": base["fallback"]}],
                          "fallback_proxy_protocol": 2},
                         {**base, "listen": "0.0.0.0:443", "fallback": "127.0.0.1:443", "fallback_proxy_protocol": 2}]

@@ -6,7 +6,8 @@
 
 A small Linux TCP passthrough proxy in Zig. Zigveil inspects the first TLS
 ClientHello, selects a fixed backend by SNI, then relays both byte streams unchanged.
-An optional default backend also receives unclassified input and can opt into PROXY v2.
+An optional default backend receives unclassified input. Each SNI route and the
+default backend can independently opt into [PROXY v2](#proxy-protocol-v2).
 It is designed for long-lived encrypted tunnels, continuous downloads and opaque
 TCP-over-TLS services.
 
@@ -36,7 +37,7 @@ backend receives input that cannot select a route; after selection the stream is
 
 There is no HTTP handling, TLS termination, DNS refresh while serving, routing reload, regex,
 load balancing or QUIC/UDP support. Backend TCP peers see the proxy's IP address.
-Fallback alone can opt into a PROXY v2 preamble carrying the accepted socket's endpoints.
+PROXY v2 lets a compatible listener recover the original TCP endpoints.
 
 ## Build and test
 
@@ -222,7 +223,8 @@ NAT and indirect routing loops require operator checks; interfaces are not disco
 | --- | --- | --- |
 | `workers` | `1` | Serving owners per process; explicit integer 1..16; no auto mode |
 | `fallback` | `null` | Default pre-routing backend; accepts an IP or hostname with port |
-| `fallback_proxy_protocol` | `0` | `0`: raw fallback stream; `2`: prepend PROXY v2 to fallback only; requires `fallback` |
+| `routes[].proxy_protocol` | `0` | `0` sends a raw stream, `2` prepends PROXY v2 on this SNI route |
+| `fallback_proxy_protocol` | `0` | Same framing choice for fallback only. `2` requires `fallback` |
 | `max_connections` | `1024` | Total slots per process; range 1..65536 |
 | `max_handshakes` | `64` | Total staging slots per process; range 1..max_connections |
 | `per_ip` | `{}` | Optional [source address limits](#per-ip-resource-protection), all disabled by default |
@@ -369,25 +371,37 @@ The backend decides how to answer any received input; Zigveil generates no TLS o
 application response. An incomplete prefix can therefore receive a backend reply
 only after EOF or the hello deadline.
 
-### Fallback PROXY protocol v2
+### PROXY protocol v2
 
-For a backend listener configured to consume PROXY v2 **before** TLS/data:
+Enable `proxy_protocol` only on routes whose backend consumes PROXY v2 **before**
+TLS or application data. In this example `example.com` receives raw TLS,
+`example.org` receives PROXY v2 followed by TLS, and the fallback listener
+independently expects PROXY v2.
 
 ```json
 {
   "listen": "0.0.0.0:443",
-  "routes": [],
+  "routes": [
+    { "sni": "example.com", "backend": "203.0.113.10:443" },
+    { "sni": "example.org", "backend": "203.0.113.20:443", "proxy_protocol": 2 }
+  ],
   "fallback": "127.0.0.1:9444",
   "fallback_proxy_protocol": 2
 }
 ```
 
-Keep the backend's PROXY listener restricted to trusted senders. With the default
-`0`, fallback receives the original stream byte-for-byte. With `2`, it receives
-`[PROXY v2 header][original staged prefix][later client bytes]`; the added header
-changes backend wire framing, while every original byte remains unchanged.
-Ordinary SNI routes always receive the raw stream, including when their endpoint
-equals fallback's endpoint. Such a shared listener must support both input forms.
+Both fields accept only the integers `0` (default, original stream) and `2`
+(`[PROXY v2 header][original staged prefix][later client bytes]`). SNI routes
+work without a fallback and never inherit its setting, even at the same address.
+Zigveil sends one header per opted-in connection. It does not interpret incoming
+PROXY headers, negotiate the format or retry with different framing.
+
+Restrict the PROXY listener to trusted proxies. Anyone who can reach it could
+claim a different source address. The header exposes addresses and ports in
+cleartext before TLS. A backend used only by trusted proxies can keep its
+existing port. Coordinate both ends of the change and verify a real client
+connection before moving other routes. If direct clients also use the listener,
+keep raw framing there. A listener requiring PROXY will reject direct TLS.
 
 The [PROXY v2 format](https://www.haproxy.org/download/3.2/doc/proxy-protocol.txt)
 uses the binary signature, version/PROXY command `0x21`, TCP/IPv4 `0x11` with
@@ -399,11 +413,13 @@ endpoints with only one mapped address retain IPv6. Unsupported/mixed native
 families close instead of fabricating metadata. Query failures retain exact socket
 errno accounting and close before opening a backend.
 
-Only fallback with PROXY v2 enabled queries these endpoints. Zigveil writes the
-header into reserved space immediately before the client bytes without moving
-them. Partial sends and EAGAIN preserve the order of the header, client data
-and FIN. Reverse traffic remains independent. The backend still terminates TLS.
-`--check` reports fallback availability, PROXY version and buffer reservation.
+Zigveil queries these endpoints only when the selected destination enables
+PROXY v2. It writes the header into reserved space immediately before the
+client bytes without moving them. Partial sends and EAGAIN preserve the order
+of the header, client data and FIN. Reverse traffic remains independent. The
+backend still terminates TLS.
+`--check` reports fallback framing, the number of enabled SNI routes when nonzero
+and exact buffer bytes. It cannot verify the receiving listener.
 
 ## Docker image
 
@@ -549,7 +565,8 @@ max_connections × 2 × relay_buffer_bytes
   + max_handshakes × (65536 + proxy_headroom)
 ```
 
-`proxy_headroom` is 52 when `fallback_proxy_protocol` is `2`, otherwise zero.
+`proxy_headroom` is 52 if any route or fallback enables PROXY v2, otherwise zero.
+Multiple enabled destinations share the same reservation per staging slot.
 Inspection remains capped at 65536 bytes; the spare bytes hold only the preamble.
 
 Defaults reserve **132 MiB of buffer address space**: 128 MiB of relay rings and
@@ -624,7 +641,9 @@ On successful startup, `text` prints one banner per process at `error`, `warn`,
   └─ Logging      warn · SIGUSR1 for statistics
 ```
 
-The banner records initial settings. `Target` shows the compiled CPU profile
+The banner records initial settings. When at least one route enables PROXY v2,
+the SNI line includes the count (for example `2 routes · PROXY v2 on 1`).
+Fallback framing is shown separately. `Target` shows the compiled CPU profile
 and Zig optimization mode. Connections, handshakes and reserved buffer space
 cover all workers together. `Buffers` includes PROXY v2 headroom and rounds the
 total to at most two decimal places in a single binary unit. Use `--check` for

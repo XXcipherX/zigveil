@@ -66,7 +66,7 @@ pub const Server = struct {
         errdefer timers.deinit(allocator);
         const relay_slab = try allocator.alloc(u8, @as(usize, raw.max_connections) * 2 * raw.relay_buffer_bytes);
         errdefer allocator.free(relay_slab);
-        const stage_slab = try allocator.alloc(u8, @as(usize, raw.max_handshakes) * Config.stageBytes(raw));
+        const stage_slab = try allocator.alloc(u8, @as(usize, raw.max_handshakes) * config.stageBytes());
         errdefer allocator.free(stage_slab);
         const rows = try allocator.alloc(observations.RouteStats, config.destinationCount());
         errdefer allocator.free(rows);
@@ -342,7 +342,7 @@ pub const Server = struct {
             }
             const index = self.pool.acquire().?;
             const staging = self.stages.acquire().?;
-            const stage_bytes = Config.stageBytes(self.config.raw.value);
+            const stage_bytes = self.config.stageBytes();
             const bytes = self.config.raw.value.relay_buffer_bytes;
             const start = @as(usize, index) * 2 * bytes;
             self.slots[index] = .{

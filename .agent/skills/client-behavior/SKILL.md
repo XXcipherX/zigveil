@@ -40,9 +40,10 @@ EOF forwards the prefix before FIN; partial hello expiry selects fallback withou
 closing the client read half. Empty EOF closes normally, empty expiry times out.
 Fatal transport/capacity errors and failure of a selected backend close without rerouting.
 
-The selected backend sees the exact original prefix, optionally preceded by a
-fallback-only PROXY v2 preamble. Ordinary routes always remain raw; fallback's
-listener must consume the configured framing before TLS/data. TLS version/cipher/key-share
+The selected backend sees the exact original prefix. A route with `proxy_protocol`
+set to 2 or fallback with `fallback_proxy_protocol` set to 2 receives a PROXY v2
+header first. All other streams stay raw. The receiving listener must consume
+the configured framing before TLS/data. TLS version/cipher/key-share
 semantics are opaque. Later handshake flights, application records, early data
 and protocol tunneling are not parsed. Encrypted inner SNI (ECH) is unavailable;
 only the visible outer name can select a route.
@@ -66,7 +67,7 @@ Distinguish parser rejection, no route, connection failure, idle expiry and peer
 reset with aggregate counters and a controlled reproduction. Validate the actual
 backend service with its own client. Synthetic echo establishes byte preservation,
 not real protocol interoperability. Current tests additionally complete real TLS
-through an IPv6 backend and through a PROXY v2-consuming default backend. These
+through an IPv6 backend and through PROXY v2-consuming SNI and default backends. These
 tests do not imply compatibility with every client. Classification counters can
 describe input that was successfully forwarded; use fallback_routed alongside them.
 In `route_stats`, `prefix_complete` means the proxy sent the full initial debt.

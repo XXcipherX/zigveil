@@ -22,7 +22,7 @@ const banner =
     \\  │  Workers      {[workers]d}
     \\  │
     \\  ├─ Routing
-    \\  │  SNI          {[routes]d} route{[routes_s]s}
+    \\  │  SNI          {[routes]d} route{[routes_s]s}{[route_proxy]s}
     \\  │  Fallback     {[fallback]s}
     \\  │
     \\  ├─ Resources
@@ -46,17 +46,22 @@ pub fn announce(log: *const logging.Logger, config: *const Config) void {
         // Preserve the aggregate INFO and per-worker DEBUG events.
         if (raw.workers > 1 and log.worker_id == null) {
             log.message(.info, "started", "listening on {s}; workers={d} capacity={d} handshakes={d} buffers={f}", .{
-                raw.listen, raw.workers, raw.max_connections, raw.max_handshakes, logging.Bytes{ .value = Config.bufferBytes(raw) },
+                raw.listen, raw.workers, raw.max_connections, raw.max_handshakes, logging.Bytes{ .value = config.bufferBytes() },
             });
         } else {
             log.message(if (log.worker_id != null) .debug else .info, "started", "listening on {s}; capacity={d} handshakes={d} buffers={f}", .{
-                raw.listen, raw.max_connections, raw.max_handshakes, logging.Bytes{ .value = Config.bufferBytes(raw) },
+                raw.listen, raw.max_connections, raw.max_handshakes, logging.Bytes{ .value = config.bufferBytes() },
             });
         }
         return;
     }
     // Only the controller has unpartitioned totals in multi-worker mode.
     if (log.worker_id != null) return;
+    var route_proxy_buf: [32]u8 = undefined;
+    const route_proxy: []const u8 = if (config.proxy_v2_routes == 0)
+        ""
+    else
+        std.mem.print(&route_proxy_buf, " · PROXY v2 on {d}", .{config.proxy_v2_routes}) catch unreachable;
     const fallback: []const u8 = if (config.fallback == null)
         "disabled"
     else if (raw.fallback_proxy_protocol == 2)
@@ -81,10 +86,11 @@ pub fn announce(log: *const logging.Logger, config: *const Config) void {
         .workers = raw.workers,
         .routes = config.routes.len,
         .routes_s = if (config.routes.len == 1) "" else "s",
+        .route_proxy = route_proxy,
         .fallback = fallback,
         .connections = raw.max_connections,
         .handshakes = raw.max_handshakes,
-        .buffers = Reservation{ .bytes = Config.bufferBytes(raw) },
+        .buffers = Reservation{ .bytes = config.bufferBytes() },
         .hello = Timeout{ .ms = raw.hello_timeout_ms },
         .connect = Timeout{ .ms = raw.connect_timeout_ms },
         .idle = Timeout{ .ms = raw.idle_timeout_ms },

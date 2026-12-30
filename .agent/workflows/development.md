@@ -146,11 +146,12 @@ sanitizer background thread. Normal builds retain strict serving-thread counts.
    Source is authoritative; documents must not describe an abandoned implementation.
    Routing changes must cover classification failure, partial/empty EOF and hello
    expiry, exact prefix debt, no connect failover and timer-driven fd reconciliation.
-   Fallback PROXY v2 also needs independent binary/header checks, real accepted
-   endpoints, partial header/prefix writes, pooled reuse, metadata failure, real TLS
-   after preamble consumption and zero queries/header on ordinary routes. For both
-   header sizes, check that the first client byte in the pending send slice still
-   has the address passed to the first successful recv.
+   Exercise PROXY v2 on SNI routes and fallback independently, including mixed
+   settings on one endpoint, route-only reservation and the 1 GiB cap. Check exact
+   bytes, real accepted endpoints, partial header/prefix writes, pooled reuse,
+   metadata failure, TLS after header consumption and zero queries/header on raw
+   selections. For both header sizes, check that the first client byte in the
+   pending send slice still has the address passed to the first successful recv.
 7. Check the actual workflow result for the final commit. Report which checks ran
    and any limits; absence of execution is not a passing test result.
 

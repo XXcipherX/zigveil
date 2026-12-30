@@ -89,6 +89,9 @@ for each attempt, retry EINTR, validate returned family/length before casting.
 PROXY v2 uses the accepted socket's peer and local endpoint, including actual
 wildcard destination. Native sockaddr storage is aligned; preserve IPv4 memory
 bytes with toBytes when decoding. Never substitute the configured backend address.
+Use `config.stageBytes()` for both slab allocation and slot slicing. The stride
+includes one maximum header if any route or fallback enables PROXY v2. Always
+skip unused headroom, including on raw selections sharing the same endpoint.
 Zig 0.17 `@bitCast` uses logical bits, independent of byte order. Use
 `std.mem.bytesToValue` for IPv4 sockaddr memory bytes, not an array-to-integer cast.
 The remaining signed/unsigned scalar bitcasts only encode negative syscall errno

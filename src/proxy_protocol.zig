@@ -1,4 +1,4 @@
-//! The fallback's bounded PROXY v2 preamble; no TLVs or client input parsing.
+//! Bounded outbound PROXY v2 preamble; no TLVs or client input parsing.
 const std = @import("std");
 const Address = std.Io.net.IpAddress;
 pub const max_header_bytes = 52;

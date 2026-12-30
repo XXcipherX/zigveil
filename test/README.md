@@ -22,7 +22,7 @@ it substitutes recv/send/connect/shutdown operations, not state transitions.
 distinct reuseport listeners and serving owners, exact aggregate bytes, uneven
 capacity partitions, log-level acknowledgements, muted snapshots, SIGINT/SIGTERM
 with live slots, repeated signals, sixteen owners, fd limits and port reuse.
-It also reuses existing real TLS, fallback PROXY v2, duplex/backpressure, TCP
+It also reuses existing real TLS, route and fallback PROXY v2, duplex/backpressure, TCP
 options, both FIN orders and reset-accounting fixtures. Use `--buffered` for the
 splice-disabled build and `--diagnostics` for instrumented snapshots.
 Ordinary CI runs this on amd64 baseline/v3 and arm64; baseline amd64 additionally
@@ -42,7 +42,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Input rejection | Record/handshake/vector lengths, duplicate SNI, malformed tail/name, over-limit input |
 | Bounds | Maximum 65536-byte wire prefix and larger hostile input |
 | Routing | Exact/unknown/missing names, default fallback for classifier failure and partial EOF/deadline; empty input, fatal errors and connect failure never reroute |
-| Fallback preamble | Exact independent IPv4/IPv6/mapped PROXY v2 bytes, mixed/query failures, partial header/prefix writes, EAGAIN, async connect, reverse reply, FIN ordering and pooled reuse; ordinary routes never query or prepend |
+| PROXY v2 | Independent SNI and fallback selection, strict 0/2 settings, shared reservation and 1 GiB cap, IPv4/IPv6/mapped bytes, metadata failures, partial header/prefix writes, EAGAIN, async connect, reverse reply, FIN ordering and pooled reuse. Raw paths skip queries and headers |
 | Hostname backends | Mandatory port, URLs rejected, startup resolution, IPv4 preference/IPv6-only selection, failure cleanup and resolved self-target validation |
 | Self targets | Exact/wildcard-loopback and mapped aliases in routes/fallback; other ports, remote peers and V6ONLY family independence |
 | Accept errors | Production raw-result decoder: interrupted, empty, per-connection, resource-pressure and fatal outcomes |
@@ -76,9 +76,10 @@ admission recovery, connect refusal, reset churn, fd reclamation, actual fd-quot
 backoff without spinning through repeated recovery with an established stream,
 self-target config rejection before bind, V6ONLY forwarding to IPv4/mapped backends
 on the listener port, a single OS thread and
-real TLS passthrough through an IPv6 backend and a PROXY v2-consuming fallback.
-Fallback socket tests additionally check actual peer/local endpoints on wildcard
-IPv4/IPv6 listeners, raw known routes, classification limits, partial EOF/deadline,
+real TLS passthrough through an IPv6 backend, a raw SNI route and PROXY v2
+receivers on both SNI and fallback. Mixed framing tests alternate destinations
+on one endpoint and check wildcard IPv4/IPv6 client endpoints, payload accounting
+and metadata query counts. Fallback cases cover classification limits, partial EOF/deadline,
 empty input, fd/staging recovery with one slot, no unrelated connect failover and
 config preflight/version validation. Certificates are generated temporarily
 by OpenSSL. It does not require third-party Python packages.

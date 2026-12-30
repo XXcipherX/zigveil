@@ -1089,7 +1089,46 @@ test "maximum staged prefix is sent without copying into small relay buffers" {
     try std.testing.expectEqualSlices(u8, rig.io.client.input, rig.io.backend.output[0..rig.io.backend.length]);
 }
 
-test "known SNI remains raw even when fallback shares its endpoint and PROXY v2 is enabled" {
+test "opted-in SNI sends one split PROXY header before a full stage without fallback" {
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:8443","routes":[{"sni":"example.com","backend":"127.0.0.1:9443","proxy_protocol":2}]}
+    );
+    defer config.deinit(std.testing.allocator);
+    var rig: Rig = .{};
+    rig.init(.{ .handshake_bytes = 65516 });
+    rig.io.backend.max_write = 3;
+    rig.io.backend.writes_left = 1;
+    rig.drive(&config, 1);
+    try std.testing.expectEqual(@as(usize, 3), rig.conn.stage_sent);
+    try std.testing.expectEqual(@as(u64, 0), rig.counts.bytes_client_to_backend);
+    try std.testing.expectEqual(rig.io.client.first_read.?, rig.conn.stage.?.ptr + 28);
+    rig.io.backend.max_write = 65536;
+    rig.io.backend.writes_left = null;
+    rig.drive(&config, 4);
+    try std.testing.expect(rig.conn.stage == null);
+    try std.testing.expectEqual(@as(usize, 1), rig.io.proxy_queries);
+    try std.testing.expectEqual(@as(u64, 0), rig.counts.fallback_routed);
+    try std.testing.expectEqualSlices(u8, "\r\n\r\n\x00\r\nQUIT\n\x21\x11\x00\x0c\xc0\x00\x02\x09\xc6\x33\x64\x07\x12\x34\x01\xbb", rig.io.backend.output[0..28]);
+    try std.testing.expectEqualSlices(u8, rig.io.client.input, rig.io.backend.output[28..rig.io.backend.length]);
+    try std.testing.expectEqual(@as(u64, rig.io.client.input.len), rig.counts.bytes_client_to_backend);
+}
+
+test "SNI metadata failure never connects or switches to raw fallback" {
+    var config = try Config.parse(std.testing.allocator,
+        \\{"listen":"127.0.0.1:8443","routes":[{"sni":"example.com","backend":"127.0.0.1:9443","proxy_protocol":2}],"fallback":"127.0.0.1:9444"}
+    );
+    defer config.deinit(std.testing.allocator);
+    var rig: Rig = .{};
+    rig.init(.{});
+    rig.io.proxy_error = .CONNRESET;
+    rig.drive(&config, 1);
+    try expectIoEvent(rig.counts, "client_socket_errors", "connection_resets");
+    try std.testing.expectEqual(engine.State.closed, rig.conn.state);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.connects);
+    try std.testing.expectEqual(@as(u64, 0), rig.counts.fallback_routed);
+}
+
+test "raw SNI stays raw when fallback shares its endpoint and enables PROXY v2" {
     var config = try testConfig();
     defer config.deinit(std.testing.allocator);
     config.fallback = config.routes[0].backend;

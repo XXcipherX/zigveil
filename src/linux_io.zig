@@ -102,7 +102,7 @@ pub const Io = struct {
         return socketError(fd, &self.metrics);
     }
 
-    /// Only fallback with PROXY v2 calls this; addresses belong to the accepted socket.
+    /// Only destinations with PROXY v2 query the accepted socket's addresses.
     pub fn prepareProxyHeader(self: *Io, fd: i32, header: *[proxy_protocol.max_header_bytes]u8) proxy_protocol.PrepareResult {
         const source = switch (self.socketAddress(fd, true)) {
             .ok => |address| address,

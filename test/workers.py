@@ -280,6 +280,7 @@ if __name__ == "__main__":
         "test_json_startup_preserves_filtered_events",
         "test_byte_preservation_fragmentation_and_large_pq_shaped_prefix",
         "test_unknown_missing_invalid_and_fallback",
+        "test_route_proxy_v2_mixed_framing_and_reuse",
         "test_fallback_proxy_v2_exact_socket_addresses_and_reused_slots",
         "test_known_route_never_receives_fallback_proxy_header",
         "test_optional_tcp_liveness_preserves_prefix_bulk_and_fin",
@@ -289,7 +290,7 @@ if __name__ == "__main__":
         "test_client_rst_has_exact_socket_side_and_errno_dimensions",
         "test_backend_rst_has_exact_socket_side_and_errno_dimensions",
         "test_real_tls_passthrough_and_ipv6_backend",
-        "test_real_tls_fallback_after_proxy_v2_and_raw_known_route",
+        "test_real_tls_raw_route_and_proxy_v2_on_route_and_fallback",
     )
     suite = unittest.TestSuite(base.Integration(name) for name in selected)
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(Workers))

@@ -10,6 +10,13 @@ Allow for `Admission` between `Resources` and `Logging`, including an optional
 `Rate` line when per-IP rate limiting is active.
 Existing configurations and the JSON `stats` schema remain valid.
 
+SNI routes remain raw when `proxy_protocol` is absent. Existing fallback framing
+has no effect on them. Restrict a listener to trusted proxies, coordinate its
+framing change with `"proxy_protocol": 2` on the matching route and verify
+a real TLS connection. Save both configs for rollback. Older binaries reject the new route key
+even at 0. Check the extra 52 bytes per staging slot when enabling PROXY v2
+for the first time.
+
 SIGUSR1 now includes typed `pool_stats`, multi-worker `pool_totals`,
 `rejection_stats`, `timing_stats` and sparse `route_stats` before the original
 totals. Check strict event allowlists and text parsers. Select the `stats`

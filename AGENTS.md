@@ -2,7 +2,7 @@
 
 Zigveil is a Zig 0.17.1 Linux TCP passthrough daemon. Keep its scope small: inspect
 the initial ClientHello, choose a static SNI route or default backend, forward
-every original byte unchanged. Fallback alone may prepend an optional PROXY v2 header.
+every original byte unchanged. Each SNI route and fallback can opt into PROXY v2.
 
 Read the relevant project guides before changing behavior:
 
@@ -19,7 +19,9 @@ Read the relevant project guides before changing behavior:
 1. Client input is untrusted. Every length and slice is checked in fast too.
 2. ClientHello parsing performs no I/O or allocation and never mutates its input.
 3. The entire received prefix is sent once, in order, before later client bytes.
-   Optional fallback PROXY v2 precedes that prefix; ordinary routes stay raw.
+   Prepend PROXY v2 once only for a selected destination configured with `2`.
+   `routes[].proxy_protocol` and `fallback_proxy_protocol` default to raw (`0`)
+   independently, even on a shared endpoint. Raw paths skip metadata queries.
 4. No serving-path heap allocation or growing queue; reservations stay bounded.
 5. Read EOF and write FIN are independent in both directions. Drain before SHUT_WR.
    ENOTCONN completes only the drained write half after a clear SO_ERROR probe.
@@ -53,6 +55,8 @@ Read the relevant project guides before changing behavior:
     select it; empty input, fatal transport errors and capacity failures cannot.
     A selected backend's failure never retries a second destination. PPv2 metadata
     comes only from that accepted socket, never client-supplied metadata or guesses.
+    Reserve 52 bytes per staging slot if any destination needs framing. Keep
+    the full 65536-byte inspection window and exclude headers from payload totals.
 16. SIGTERM/SIGINT close the listener once and leave dispatch for ordinary slot
     teardown immediately. Do not drain active sessions or replay cached events.
     Cancel timers and return staging/slots before final totals; Io alone closes
