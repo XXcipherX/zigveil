@@ -711,9 +711,14 @@ escapes for every message byte. Byte-unit arithmetic remains safe at maximum u64
 Writes retry EINTR and partial writes, without growing storage; a blocked stderr can
 still stall its owner and a shared sink can stall control. debug verbosity is intended for diagnosis.
 
-Compose installer readiness checks an owned LISTEN socket through the container's
-host PID, rather than requiring a startup log at info. Explicit --check diagnostics
-stay visible even with log_level none; this preserves actionable preflight failures.
+Each worker creates its listener before spawning, so the first LISTEN socket
+can appear during partial startup. The Compose installer matches distinct LISTEN
+inodes on the configured port and family against the container PID's descriptors.
+It requires one per worker and enough threads for the workers and any controller.
+Two consecutive samples one second apart must refer to the same running container,
+PID and start time. This checks local startup without opening a connection or
+depending on startup logs. It does not check backend availability. Explicit
+--check diagnostics stay visible even with log_level none.
 
 ### Lifecycle snapshots
 

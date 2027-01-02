@@ -39,6 +39,25 @@ image_revision() {
     docker image inspect "$1" | jq -er '.[0].Config.Labels["org.opencontainers.image.revision"] // empty'
 }
 
+listeners_ready() {
+    local pid="$1"
+    # LISTEN can precede the last worker spawn. Count distinct sockets in
+    # this process, even with other reuseport listeners in the host namespace.
+    find "/proc/$pid/fd" -ignore_readdir_race -maxdepth 1 -type l -printf '%l\n' 2>/dev/null |
+        awk -v workers="$workers" -v port="$port_hex" '
+            $1 == "Threads:" { threads = $2; next }
+            $4 == "0A" && $2 ~ (":" port "$") { listeners[$10] = 1; next }
+            FILENAME == "-" && /^socket:\[[0-9]+\]$/ {
+                gsub(/^socket:\[|\]$/, "")
+                if ($0 in listeners) {
+                    delete listeners[$0]
+                    count++
+                }
+            }
+            END { exit !(count == workers && threads >= workers + (workers > 1)) }
+        ' "/proc/$pid/status" "/proc/$pid/net/$tcp_table" - 2>/dev/null
+}
+
 require_root_path() {
     local owner mode
     owner="$(stat -c %u -- "$1")" || fail "Cannot inspect $1"
@@ -181,6 +200,15 @@ docker run --rm --network host --read-only --cap-drop ALL --cap-add NET_BIND_SER
     --mount "type=bind,source=$candidate,target=/etc/zigveil/config.json,readonly" \
     "$IMAGE" --check /etc/zigveil/config.json
 
+# Read the validated candidate, including a retained config on update.
+workers="$(jq -er '.workers // 1' "$candidate")"
+endpoint="$(jq -er '.listen' "$candidate")"
+port="${endpoint##*:}"
+[[ "$port" =~ ^[0-9]+$ ]] || fail "Invalid listener port"
+printf -v port_hex '%04X' "$((10#$port))"
+tcp_table=tcp
+if [[ "$endpoint" == \[* ]]; then tcp_table=tcp6; fi
+
 # Pull and config validation finish before touching a running service.
 managed_active=false
 if systemctl is-active --quiet "$SERVICE_NAME.service"; then
@@ -229,29 +257,24 @@ else
 fi
 systemctl is-active --quiet "$SERVICE_NAME.service" || fail "Service is not active; inspect journalctl -u zigveil"
 ready=false
+previous=""
 for ((attempt=0; attempt<20; attempt++)); do
     container="$(docker compose --project-name zigveil --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps --all --quiet zigveil)"
-    pid="$(docker inspect --format '{{.State.Pid}}' "$container" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
-        # Listener readiness must work at warn/error/none too. Match a LISTEN
-        # inode owned by this container process without creating probe traffic.
-        if { readlink /proc/"$pid"/fd/* 2>/dev/null || true; } | awk '
-            FILENAME == "-" {
-                if ($0 ~ /^socket:\[[0-9]+\]$/) {
-                    gsub(/^socket:\[|\]$/, ""); owned[$0] = 1
-                }
-                next
-            }
-            $4 == "0A" && owned[$10] { ready = 1 }
-            END { exit !ready }
-        ' - "/proc/$pid/net/tcp" "/proc/$pid/net/tcp6" 2>/dev/null; then
+    state="$(docker inspect --format '{{if eq .State.Status "running"}}{{.State.Pid}} {{.State.StartedAt}}{{end}}' "$container" 2>/dev/null || true)"
+    pid="${state%% *}"
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && listeners_ready "$pid"; then
+        # A restart must begin a fresh pair of successful observations.
+        if [[ "$previous" == "$container $state" ]]; then
             ready=true
             break
         fi
+        previous="$container $state"
+    else
+        previous=""
     fi
     sleep 1
 done
-[[ "$ready" == true ]] || fail "Listener did not start; inspect Docker Compose logs"
+[[ "$ready" == true ]] || fail "Expected $workers stable listener(s) on $endpoint; inspect Docker Compose logs"
 info "Installed $IMAGE"
 info "Config: $CONFIG_FILE"
 info "Status: systemctl status zigveil"

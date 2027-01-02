@@ -224,8 +224,10 @@ running service, config preservation and a real container update.
 On compatible amd64 hosts the registry also supplies matching, stale and invalid
 v3 revisions. The test checks the selected Compose reference, running image ID
 and traffic after each update.
-The update also verifies log_level none, socket-based readiness and visible explicit
-preflight failures without depending on a startup banner.
+The muted two-worker update first exposes one listening inode twice to the
+installer, then restarts the container after a complete sample. Readiness
+requires two fresh samples from the replacement. Explicit preflight errors
+remain visible with log_level none.
 Path regressions reject writable/unowned installation parents and a symlinked
 lock, and require an existing regular lock's contents to survive opening.
 

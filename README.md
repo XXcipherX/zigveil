@@ -495,6 +495,10 @@ limits, supply `CONFIG_SOURCE=/absolute/path/config.json` instead. The installer
 creates `/opt/zigveil/config.json`, `compose.yml`, `.env` and a `zigveil.service`
 Compose wrapper. It installs Docker Engine and Compose v2 if needed, pulls the
 image, validates config and fd capacity, then starts or reloads the service.
+Before reporting success it checks the running container twice, one second apart.
+The process must have enough threads and own one listening socket per worker
+on the configured port and address family. This check uses host `/proc`, works
+with logging disabled and sends no traffic to the backend.
 An existing config is preserved byte-for-byte on updates; edit it explicitly when
 changing routes. A native `zigveil.service` is migrated after preflight succeeds;
 its `/etc/zigveil/config.json` is reused when no source was specified.

@@ -84,8 +84,11 @@ on the released port. New accepts pause until readiness and existing clients mus
 reconnect; no zero-downtime guarantee exists. Preserve stop_grace_period=35s and
 systemd stop timeouts as emergency watchdogs, not mandatory waits or substitutes
 for signal-driven cleanup. Preserve this simple update contract.
-Readiness inspects a LISTEN socket owned by the container PID, so warn/error/none
-verbosity works too. Do not restore a startup-log dependency. --check is an explicit
+Readiness uses the validated candidate's port, address family and worker count.
+Require one distinct LISTEN inode per worker owned by the container PID and
+enough threads for all owners plus the multi-worker controller. Require two
+consecutive samples of the same running container, PID and start time.
+Keep this independent of log level and probe traffic. --check is an explicit
 diagnostic and reports failure even when automatic daemon logs are disabled.
 
 ## Native systemd deployment

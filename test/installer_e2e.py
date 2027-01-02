@@ -150,11 +150,12 @@ def run(image):
                 # explicit --check preflight must not depend on INFO messages.
                 muted = json.loads(original)
                 muted["log_level"] = "none"
+                muted["workers"] = 2
                 config.write_text(json.dumps(muted), encoding="utf-8")
                 original = config.read_bytes()
                 environment = (install_dir / ".env").read_bytes()
                 pid = command("docker", "inspect", "-f", "{{.State.Pid}}", "zigveil").stdout.strip()
-                # Enough for the container runtime, below Zigveil's 2060-fd minimum.
+                # Enough for the container runtime, below Zigveil's two-worker minimum.
                 bad_env = dict(env, NOFILE_LIMIT="1024")
                 bad = command("bash", str(ROOT / "deploy/install_docker_compose.sh"), env=bad_env, check=False)
                 assert bad.returncode and "RaiseRLIMIT_NOFILE" in bad.stdout + bad.stderr, bad.stdout + bad.stderr
@@ -162,11 +163,23 @@ def run(image):
                 assert (install_dir / ".env").read_bytes() == environment
                 assert command("docker", "inspect", "-f", "{{.State.Pid}}", "zigveil").stdout.strip() == pid
                 verify_stream(port)
-                update_env = dict(env, SNI="example.org", BACKEND="127.0.0.1:1")
+                # Limit fault injection to this installer invocation. systemd
+                # and the container still run the real service unmodified.
+                probes = Path(directory) / "probes"
+                update_env = dict(env, SNI="example.org", BACKEND="127.0.0.1:1",
+                                  BASH_ENV=str(ROOT / "test/installer_readiness.bash"),
+                                  PROBE_LOG=str(probes))
                 result = command("bash", str(ROOT / "deploy/install_docker_compose.sh"), env=update_env)
                 print(result.stdout)
                 assert config.read_bytes() == original
-                assert command("docker", "inspect", "-f", "{{.State.Pid}}", "zigveil").stdout.strip() != pid
+                running = command("docker", "inspect", "-f", "{{.State.Pid}}", "zigveil").stdout.strip()
+                samples = probes.read_text().splitlines()
+                assert len(samples) >= 5 and samples[:3] == [samples[0]] * 3, samples
+                # The update itself must replace the old PID even before the
+                # extra restart injected between readiness samples.
+                assert samples[0] != f"/proc/{pid}/fd" and running != pid, samples
+                assert samples[0] != f"/proc/{running}/fd", samples
+                assert samples[-2:] == [f"/proc/{running}/fd"] * 2, samples
                 verify_stream(port)
                 logs = command("docker", "logs", "zigveil")
                 assert logs.stdout + logs.stderr == "", logs
