@@ -156,6 +156,13 @@ EOPNOTSUPP follows the pending-network rule because the privately owned listener
 is always TCP/SOCK_STREAM. Permission failures can precede connection dequeue and
 are not retried on a permanently readable listener.
 
+If accept4 takes the last available fd, creating the backend socket can fail
+with EMFILE or ENFILE. Releasing the client immediately frees one fd for another
+accept. To avoid repeating this cycle, reconcile both timer and event-driven
+dials through ordinary teardown, then pause that owner's listener for 250 ms
+on these two errors. Keep the original connect failure and errno. The accept
+succeeded, so neither `accept_errors` nor `rejected` increases.
+
 During service, ENOSPC or ENOMEM on EPOLL_CTL_ADD for either socket closes
 only that slot through ordinary teardown, including any earlier registration.
 Count one rejection and one close, preserve the side and errno in the

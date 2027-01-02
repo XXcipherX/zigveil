@@ -224,11 +224,10 @@ pub const Server = struct {
                 if (old_state == .hello and conn.stage_len != 0 and self.config.fallback != null)
                     now = try self.refreshTime();
                 conn.expire(&self.io, self.config, now, &self.counts);
-                if (conn.state == .closed) {
-                    self.drop(timer.slot, null);
-                } else if (conn.state != old_state) {
-                    // A hello deadline can select fallback and create a backend.
-                    conn.drive(&self.io, self.config, now, false, &self.counts);
+                if (conn.state != old_state) {
+                    // A deadline can select fallback or fail its dial immediately.
+                    // Reconcile both outcomes just like a socket event.
+                    if (conn.state != .closed) conn.drive(&self.io, self.config, now, false, &self.counts);
                     try self.reconcile(timer.slot);
                 } else self.timers.set(timer.slot, conn.deadline(self.config.raw.value));
             }
@@ -370,7 +369,11 @@ pub const Server = struct {
     fn reconcileWith(self: *Server, index: u32, comptime update: anytype) !void {
         const slot = &self.slots[index];
         if (slot.conn.state == .closed) {
+            // accept4 can consume the last fd. Dropping this client alone
+            // would let the next accept repeat the same failed backend dial.
+            const connect_errno = slot.conn.connect_errno orelse .SUCCESS;
             self.drop(index, null);
+            if (connect_errno == .MFILE or connect_errno == .NFILE) return self.pauseAdmission(self.now_ms);
             return;
         }
         if (slot.conn.stage == null) if (slot.staging) |staging| {

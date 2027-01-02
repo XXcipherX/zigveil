@@ -2,6 +2,7 @@
 """Linux integration tests for the daemon, sockets and connection lifecycle."""
 import argparse
 import contextlib
+import errno
 import json
 import os
 import re
@@ -1413,6 +1414,56 @@ class Integration(unittest.TestCase):
                     time.sleep(.8)
                     client.sendall(b"still alive")
                     self.assertEqual(b"still alive", exact(client, 11))
+
+    def test_backend_emfile_pauses_admission_for_route_and_timer_fallback(self):
+        wire = hello()
+        for timer in (False, True):
+            with self.subTest(timer=timer), Origin() as origin, Daemon(
+                    origin.address, fallback=origin.address, hello_timeout_ms=1000,
+                    log_level="debug", max_connections=2, max_handshakes=1,
+                    per_ip={"max_connections": 2, "max_handshakes": 1}) as proxy, proxy.connect() as live:
+                live.sendall(wire)
+                self.assertEqual(wire, exact(live, len(wire)))
+                pid = proxy.process.pid
+                old = resource.prlimit(pid, resource.RLIMIT_NOFILE)
+                baseline = set(os.listdir(f"/proc/{pid}/fd"))
+                # Leave exactly one free descriptor, even if the table has holes.
+                free = next(i for i in range(len(baseline) + 1) if str(i) not in baseline)
+                limit = (free + 1, old[1])
+                self.assertIn(0, proxy.epoll_masks())
+                with contextlib.ExitStack() as stack:
+                    try:
+                        with proxy.paused():
+                            failed = stack.enter_context(proxy.connect())
+                            failed.sendall(wire[:15] if timer else wire)
+                            if not timer:
+                                resource.prlimit(pid, resource.RLIMIT_NOFILE, limit)
+                        if timer:
+                            # Finish the accept loop before lowering the limit.
+                            # Only the hello deadline should attempt the dial.
+                            proxy.wait_for(lambda: proxy.snapshot()["active"] == 2)
+                            resource.prlimit(pid, resource.RLIMIT_NOFILE, limit)
+                        proxy.wait_for(lambda: 0 not in proxy.epoll_masks())
+                        self.assert_closed(failed)
+                        live.sendall(b"live")
+                        self.assertEqual(b"live", exact(live, 4))
+                    finally:
+                        resource.prlimit(pid, resource.RLIMIT_NOFILE, old)
+                counts = proxy.snapshot()
+                self.assert_io_dimensions(counts, 0)
+                self.assertEqual((2, 1, 1), (counts["accepted"], counts["active"], counts["closed"]))
+                self.assertEqual((1, 0, 0), (counts["connect_failures"], counts["accept_errors"], counts["rejected"]))
+                self.assertEqual((int(timer), int(timer)), (counts["timeouts"], counts["fallback_routed"]))
+                self.assertEqual(["@fallback" if timer else "example.com"],
+                                 [row["route"] for row in proxy.records("route_stats") if row["connect_failures"]])
+                self.assertEqual(0, proxy.records("pool_stats")[0]["handshakes"])
+                self.assertIn(f"errno={errno.EMFILE}(MFILE)", proxy.logs())
+                self.assertEqual(baseline, set(os.listdir(f"/proc/{pid}/fd")))
+                # The only free slot, stage and per-IP claims must all be reusable.
+                with proxy.connect() as next_client:
+                    next_client.sendall(wire)
+                    self.assertEqual(wire, exact(next_client, len(wire)))
+                    self.assertIn(0, proxy.epoll_masks())
 
     def test_fd_pressure_pauses_accept_without_busy_loop(self):
         with Origin() as origin, Daemon(origin.address) as proxy:

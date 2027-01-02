@@ -280,6 +280,8 @@ Treat EINTR as an empty event batch and recompute the wait from absolute times.
 Socket and expiration quotas bound each event batch.
 Accept's 64-attempt budget includes EINTR and per-connection network failures.
 Only resource pressure pauses listener interest; fatal accept failures stop serving.
+Backend EMFILE/ENFILE also pause this owner's admission for 250 ms after ordinary
+teardown, including fallback selected by a timer. Count only the connect failure.
 On ENOSPC/ENOMEM adding a data watch, drop that slot, preserve the epoll errno
 and end admission for 250 ms. Retry listener ADD under the same pressure without
 dropping other slots. Keep initial registration and MOD failures fatal.

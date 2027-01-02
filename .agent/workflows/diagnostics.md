@@ -103,7 +103,7 @@ restart. The selected IPv4 (otherwise IPv6) still undergoes self-target checks.
 | `unknown_sni` / `missing_sni` | Client's visible name and configured route/fallback |
 | `routed` / `fallback_routed` | All selected endpoints / fallback subset; selection precedes connect |
 | `invalid_client_hello` | Framing/name/inspection failure or partial EOF, including successfully forwarded fallback input |
-| `connect_failures` | Selected target IP, routing/firewall and backend listener |
+| `connect_failures` | Check fd limits for EMFILE/ENFILE (250 ms admission pause), otherwise target IP, routing/firewall and backend listener |
 | `rejected` | Per-IP limits, local capacity or pacing, socket setup, epoll watch pressure or unsupported peer/PROXY metadata |
 | `accept_errors` | Pending connection errors or fd/memory pressure; only resource pressure backs off |
 | `timeouts` | Absolute hello/connect/prefix or established idle deadline |

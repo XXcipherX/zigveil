@@ -89,6 +89,11 @@ IPv6 `--check` cases verify specific failures for multicast, mapped listeners
 and link-local addresses without scope. They also cover valid native listeners
 and mapped IPv4 destinations, both as SNI routes and as fallback.
 
+Backend descriptor pressure cases reserve the last free fd for the accepted
+client and force EMFILE on the routed or timer-selected backend. They check
+listener suspension, continued traffic on another stream, exact failure
+accounting and reuse of the slot, stage and per-IP claims after recovery.
+
 Single- and multi-worker startup tests check one `Admission` section per text
 banner, process-wide limits, silence at `none` and unchanged JSON `started`
 events with protection enabled. Docker smoke checks the default banner and

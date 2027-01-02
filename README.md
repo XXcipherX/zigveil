@@ -589,6 +589,10 @@ pipe storage and four descriptors. Single-owner startup requires at least
 `2 × max_connections + 12` fds (`+ 8` with splice disabled); multiple owners use
 the aggregate requirements in [serving workers](#serving-workers).
 
+If a backend dial runs out of descriptors (EMFILE or ENFILE), the worker closes
+that connection and pauses admission for 250 ms. The error appears in
+`connect_failures`. Established connections continue forwarding.
+
 Linux also limits epoll watches per user. If adding a client or backend watch
 fails with ENOSPC or ENOMEM, the worker closes that connection, counts it as
 `rejected` and pauses admission for 250 ms. Other connections continue.
