@@ -162,8 +162,14 @@ destinations and a real Linux socketpair after local SHUT_WR. A daemon-level EPI
 race is not asserted: its existing error probe can consume reset before send.
 
 ```sh
-python3 test/integration.py --binary zig-out/bin/zigveil
+python3 test/integration.py --binary zig-out/bin/zigveil --splice
 ```
+
+Debug and fast CI use `--splice` to enable the shared-pipe regressions and
+default the fixture to the daemon's 64 KiB relay buffers. Individual cases
+can override the buffer size. Omit the flag for `-Drelay_splice=false`.
+The ordinary diagnostic and buffered runs keep the 4 KiB fixture default.
+The dedicated splice run adds `--diagnostics` to verify transfer counters.
 
 Full CI runs builds and unit tests in debug, safe and fast, socket
 tests in debug and fast, parser mutations in safe, a smoke test of

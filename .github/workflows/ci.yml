@@ -142,7 +142,7 @@ jobs:
       - name: debug Linux socket integration
         if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
         run: |
-          python3 test/integration.py --binary zig-out/bin/zigveil
+          python3 test/integration.py --binary zig-out/bin/zigveil --splice
           python3 test/workers.py --binary zig-out/bin/zigveil
       - name: debug controlled DNS integration
         if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
@@ -157,7 +157,7 @@ jobs:
       - name: fast Linux socket integration
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         run: |
-          python3 test/integration.py --binary zig-out/bin/zigveil
+          python3 test/integration.py --binary zig-out/bin/zigveil --splice
           python3 test/workers.py --binary zig-out/bin/zigveil
       - name: fast controlled DNS integration
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}

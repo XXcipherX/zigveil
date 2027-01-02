@@ -21,15 +21,20 @@ zig build test -Doptimize=safe
 zig build fuzz -Doptimize=safe
 python3 -m py_compile test/*.py bench/*.py
 python3 bench/harness.py smoke
-python3 test/integration.py --binary zig-out/bin/zigveil
+python3 test/integration.py --binary zig-out/bin/zigveil --splice
 sudo python3 test/dns_integration.py --binary zig-out/bin/zigveil
 zig build -Doptimize=fast
 zig build test -Doptimize=fast
-python3 test/integration.py --binary zig-out/bin/zigveil
+python3 test/integration.py --binary zig-out/bin/zigveil --splice
 sudo python3 test/dns_integration.py --binary zig-out/bin/zigveil
 ulimit -n 8192
 python3 test/bench_harness.py --binary zig-out/bin/zigveil
 ```
+
+Keep `--splice` on the debug and fast socket runs to cover the default 64 KiB
+rings and shared pipes. The ordinary diagnostics and buffered runs omit it
+to retain 4 KiB ring coverage. The dedicated splice run uses both `--splice`
+and `--diagnostics` to check kernel transfers against counters.
 
 Docker/deployment changes additionally require shell syntax/lint, native image
 builds, `python3 test/docker_smoke.py --image IMAGE`, and the Compose installer E2E

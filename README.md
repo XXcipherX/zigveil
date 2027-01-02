@@ -50,7 +50,7 @@ cd zigveil
 zig build -Doptimize=fast
 zig build test
 zig build fuzz -Doptimize=safe
-python3 test/integration.py --binary zig-out/bin/zigveil
+python3 test/integration.py --binary zig-out/bin/zigveil --splice
 ```
 
 `zig build` also supports debug and safe. An explicit target can be supplied
