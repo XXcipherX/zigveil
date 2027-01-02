@@ -537,8 +537,9 @@ The readiness handler performs consecutive nonblocking reads and writes until
 EAGAIN, a full ring, EOF or its fairness limit. Each direction gets up to 128
 socket operations and 256 KiB of sent data per dispatch. Write readiness is watched
 only for queued bytes. A full destination ring suspends the corresponding source
-read interest, letting TCP apply backpressure. Empty rings reset their head so the
-next read can use one contiguous span.
+read interest, letting TCP apply backpressure. Paused sockets still report resets
+even with idle expiry disabled. Empty rings reset their head so the next read can
+use one contiguous span.
 
 After an opaque read of at least 16 KiB, that direction can use nonblocking
 `splice` through two pipes shared by that worker's connections. Each callback returns the pipes empty:

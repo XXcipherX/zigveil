@@ -160,10 +160,12 @@ Shutdown ENOTCONN is distinct from EPIPE/ECONNRESET. After debt drains, the engi
 probes SO_ERROR before completing the disconnected half; do not suppress pending
 reset errors or finish a write half while its prefix/ring/pipe remains queued.
 
-Mask zero is not a reliable way to suppress HUP: remove a socket with no useful
-interest. Watch OUT only when there is debt. IN/RDHUP stops after real read EOF or
-full queues, and is restored when destination writes free room. Cached events can
-remain after DEL/close, so the token generation check is mandatory.
+Keep paused sockets registered with EPOLLET alone for implicit ERR/HUP. DEL
+would hide resets and a zero level-triggered mask would spin on persistent HUP.
+Restore level triggering on MOD when reads or writes resume. Watch OUT only for
+connect or debt. Stop IN/RDHUP at EOF or full queues. Check client ERR even
+during connect and leave backend SO_ERROR to finishConnect. Cached events can
+remain after close, so the token generation check is mandatory.
 
 ## Testing traps
 

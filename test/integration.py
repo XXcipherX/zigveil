@@ -6,6 +6,7 @@ import json
 import os
 import re
 import resource
+import select
 import signal
 import socket
 import ssl
@@ -299,6 +300,19 @@ class Daemon:
     def records(self, event):
         return [row for row in self.last_snapshot if row.get("event") == event]
 
+    def epoll_masks(self):
+        """Read the single owner's watches keyed by the daemon's event tokens."""
+        proc = Path(f"/proc/{self.process.pid}")
+        for fd in (proc / "fd").iterdir():
+            try:
+                if os.readlink(fd) == "anon_inode:[eventpoll]":
+                    info = (proc / "fdinfo" / fd.name).read_text()
+                    return {int(token, 16): int(mask, 16) for mask, token in
+                            re.findall(r"events:\s*([0-9a-f]+)\s+data:\s*([0-9a-f]+)", info)}
+            except FileNotFoundError:
+                continue
+        raise AssertionError("no epoll descriptor for the running daemon")
+
     @contextlib.contextmanager
     def paused(self):
         # Queue RST before epoll resumes, instead of racing a read/send handler.
@@ -346,6 +360,23 @@ class Integration(unittest.TestCase):
             self.assertEqual(b"", sock.recv(1))
         except ConnectionResetError:
             pass
+
+    @contextlib.contextmanager
+    def relay_pair(self, **options):
+        """Give the test direct control of both TCP peers after prefix drain."""
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(5)
+            endpoint = f"127.0.0.1:{listener.getsockname()[1]}"
+            with Daemon(endpoint, **options) as proxy, proxy.connect() as client:
+                wire = hello()
+                client.sendall(wire)
+                backend, _ = listener.accept()
+                with backend:
+                    backend.settimeout(5)
+                    self.assertEqual(wire, exact(backend, len(wire)))
+                    yield proxy, client, backend
 
     def test_closed_stderr_pipe_survives_logging_and_stop(self):
         reader, writer = os.pipe()
@@ -771,6 +802,40 @@ class Integration(unittest.TestCase):
             self.assertEqual([upload], received)
             self.assertFalse(sender_errors)
             self.assert_clean_drain(proxy)
+
+    def test_reset_releases_paused_source_without_idle_expiry(self):
+        for side in ("client", "backend"):
+            with self.subTest(side=side), self.relay_pair(
+                    idle_timeout_ms=0, relay_buffer_bytes=4096, max_connections=1, max_handshakes=1) as peers:
+                proxy, client, backend = peers
+                source, target = (client, backend) if side == "client" else (backend, client)
+                target.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                source.setblocking(False)
+                source_role = int(source is backend)
+                chunk = bytes(256 * 1024)
+
+                def fill_ring():
+                    # A blocked test sender alone says nothing about the relay ring.
+                    with contextlib.suppress(BlockingIOError):
+                        source.send(chunk)
+                    masks = proxy.epoll_masks()
+                    return any(token > 1 and (token & 1) == source_role and
+                               mask & select.EPOLLET and not (mask & select.EPOLLIN) and
+                               masks.get(token ^ 1, 0) & select.EPOLLOUT
+                               for token, mask in masks.items())
+
+                proxy.wait_for(fill_ring)
+                # Keep the destination blocked through teardown. Only the reset
+                # on the paused source can release this slot.
+                with proxy.paused():
+                    source.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    source.close()
+                proxy.wait_for(lambda: proxy.snapshot()["active"] == 0)
+                counts = proxy.snapshot()
+                self.assert_io_dimensions(counts, 1)
+                self.assertEqual((1, 0, 1), (counts["closed"], counts["timeouts"], counts["connection_resets"]))
+                self.assertEqual(1, counts[f"{side}_socket_errors"])
+                self.assertEqual({0, 1}, set(proxy.epoll_masks()))
 
     def test_client_rst_has_exact_socket_side_and_errno_dimensions(self):
         with Origin() as origin, Daemon(origin.address) as proxy:

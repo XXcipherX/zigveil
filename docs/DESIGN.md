@@ -32,9 +32,12 @@ Level triggering permits a bounded fairness quantum without an additional ready
 queue. Edge triggering would require either unlimited draining or explicit retained
 ready work when the quantum expires. Changing interest only when the mask changes
 keeps steady bulk forwarding inexpensive. Source reads are disabled at full queues;
-OUT is enabled only for queued output. A socket with no useful interest is removed,
-preventing persistent hangup notifications from spinning a paused connection.
-The behavior follows [Linux epoll semantics](https://man7.org/linux/man-pages/man7/epoll.7.html).
+OUT is enabled for connect or queued output. With neither read nor write interest,
+EPOLLET alone keeps the implicit ERR/HUP watch without repeating a persistent HUP.
+A reset can therefore release the slot even when idle expiry is disabled. A clean
+HUP leaves queued bytes and EOF handling to the pump. MOD restores level triggering
+when work resumes, including readiness that arrived during the pause.
+See [epoll_ctl(2)](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html).
 
 ## Decision: one process, independent serving owners
 
@@ -567,8 +570,8 @@ EPOLLERR and drained-ENOTCONN sites. A successful getsockopt can carry a nonzero
 pending errno; the syscall can also fail itself. Both retain their exact errno and
 use the socket-probe operation, rather than attributing the outcome to a recv/send
 that did not report it. A pending error following shutdown ENOTCONN is counted once
-as that probe's error, not as both errors. Connect-phase SO_ERROR still belongs
-exclusively to `connect_failures`.
+as that probe's error, not as both errors. During connect only the backend's
+SO_ERROR belongs to `connect_failures`. Client errors still count as I/O.
 
 The same client/socket operation accounts for failed PROXY v2 endpoint queries
 on routes and fallback. A partial hello deadline probes pending client SO_ERROR before

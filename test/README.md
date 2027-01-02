@@ -129,7 +129,11 @@ The daemon is stopped temporarily with SIGSTOP while RST is queued, then resumed
 the existing EPOLLERR probe deterministically reports ECONNRESET on the correct
 socket side. Each test checks exact operation/cause dimensions and the
 corresponding disconnect row in single- and multi-worker mode, including a
-muted backend reset. Both FIN orders and full-duplex bulk additionally require
+muted backend reset. Separate single-worker cases block each direction in turn
+with idle expiry disabled. They inspect epoll watches in /proc to confirm that
+the source has paused reads while the target needs EPOLLOUT, then require a
+reset to release the slot without draining the target.
+Both FIN orders and full-duplex bulk additionally require
 zero I/O errors after clean drain. EPIPE is checked through the production engine for both send
 destinations and a real Linux socketpair after local SHUT_WR. A daemon-level EPIPE
 race is not asserted: its existing error probe can consume reset before send.

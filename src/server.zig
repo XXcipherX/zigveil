@@ -201,7 +201,8 @@ pub const Server = struct {
                 self.io.metrics.add("connection_events", 1);
                 const conn = &self.slots[index].conn;
                 const backend = token & 1 != 0;
-                if (event.events & linux.EPOLL.ERR != 0 and conn.state != .connecting) {
+                // Only the connecting backend reserves SO_ERROR for finishConnect.
+                if (event.events & linux.EPOLL.ERR != 0 and !(backend and conn.state == .connecting)) {
                     conn.checkSocketError(&self.io, backend, &self.counts);
                 }
                 // Earlier events in this batch may have consumed an entire timeout.
@@ -391,13 +392,11 @@ pub const Server = struct {
             var mask: u32 = 0;
             if (interest.read) mask |= linux.EPOLL.IN | linux.EPOLL.RDHUP;
             if (interest.write) mask |= linux.EPOLL.OUT;
-            if (mask == 0) {
-                if (slot.registered[role]) {
-                    if (metrics.enabled and !interest.read) self.io.metrics.add("read_paused", 1);
-                    try control(self.epoll, linux.EPOLL.CTL_DEL, fd, 0, 0, &self.io.metrics);
-                    slot.registered[role] = false;
-                }
-            } else if (!slot.registered[role] or slot.masks[role] != mask) {
+            // Linux always reports ERR/HUP on a registered fd. Keep resets
+            // observable under backpressure without spinning on a latched HUP.
+            // MOD restores level triggering as soon as either half has work.
+            if (mask == 0) mask = linux.EPOLL.ET;
+            if (!slot.registered[role] or slot.masks[role] != mask) {
                 if (metrics.enabled and interest.write and slot.masks[role] & linux.EPOLL.OUT == 0) self.io.metrics.add("write_interest", 1);
                 if (metrics.enabled and !interest.read and slot.masks[role] & linux.EPOLL.IN != 0) self.io.metrics.add("read_paused", 1);
                 const op: u32 = if (slot.registered[role]) linux.EPOLL.CTL_MOD else linux.EPOLL.CTL_ADD;
