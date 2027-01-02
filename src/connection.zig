@@ -119,12 +119,7 @@ pub const Connection = struct {
         if (self.deadline(config.raw.value)) |when| if (now >= when) {
             if (self.state == .hello and self.stage_len != 0) {
                 if (config.fallback) |endpoint| {
-                    // A pending transport error must not become routing fallback.
-                    self.checkSocketError(io, false, counts);
-                    if (self.state == .closed) return;
-                    counts.timeouts +%= 1;
-                    self.hello_timeout = true;
-                    self.startBackend(io, config, endpoint, true, now, counts);
+                    self.startBackend(io, config, endpoint, .hello_timeout, now, counts);
                     return;
                 }
             }
@@ -214,18 +209,10 @@ pub const Connection = struct {
                 .ok => |maybe_name| {
                     const name = maybe_name;
                     self.route = config.lookupRoute(if (name) |*value| value else null);
-                    var destination: ?config_mod.Address = if (self.route) |route| route.backend else null;
-                    const fallback = destination == null;
-                    if (destination == null) {
-                        if (name == null) counts.missing_sni +%= 1 else counts.unknown_sni +%= 1;
-                        destination = config.fallback;
-                    }
-                    const endpoint = destination orelse {
-                        self.close(.no_route);
-                        return;
-                    };
-                    self.startBackend(io, config, endpoint, fallback, now, counts);
-                    return;
+                    if (self.route) |route| return self.startBackend(io, config, route.backend, .route, now, counts);
+                    if (name == null) counts.missing_sni +%= 1 else counts.unknown_sni +%= 1;
+                    const endpoint = config.fallback orelse return self.close(.no_route);
+                    return self.startBackend(io, config, endpoint, .fallback, now, counts);
                 },
             }
         }
@@ -233,16 +220,26 @@ pub const Connection = struct {
         if (calls == 64 and self.stage_len < inspect_limit) return;
         counts.invalid_client_hello +%= 1;
         if (config.fallback) |endpoint|
-            self.startBackend(io, config, endpoint, true, now, counts)
+            self.startBackend(io, config, endpoint, .fallback, now, counts)
         else
             self.close(.invalid_hello);
     }
 
-    fn startBackend(self: *Connection, io: anytype, config: *const Config, endpoint: config_mod.Address, fallback: bool, now: u64, counts: *Counters) void {
-        self.fallback = fallback;
+    fn startBackend(self: *Connection, io: anytype, config: *const Config, endpoint: config_mod.Address, selection: enum { route, fallback, hello_timeout }, now: u64, counts: *Counters) void {
+        if (selection != .route) {
+            // recv can return queued data before reporting a reset, including
+            // on the first drive before the client is registered with epoll.
+            self.checkSocketError(io, false, counts);
+            if (self.state == .closed) return;
+            if (selection == .hello_timeout) {
+                counts.timeouts +%= 1;
+                self.hello_timeout = true;
+            }
+            self.fallback = true;
+            counts.fallback_routed +%= 1;
+        }
         self.selected_ms = now;
         counts.routed +%= 1;
-        if (fallback) counts.fallback_routed +%= 1;
 
         // Keep the received prefix in place and skip any unused header space.
         var prefix_start = config.stageHeadroom();

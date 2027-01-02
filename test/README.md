@@ -42,6 +42,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Input rejection | Record/handshake/vector lengths, duplicate SNI, malformed tail/name, over-limit input |
 | Bounds | Maximum 65536-byte wire prefix and larger hostile input |
 | Routing | Exact/unknown/missing names, default fallback for classifier failure and partial EOF/deadline; empty input, fatal errors and connect failure never reroute |
+| Pending reset | Queued client bytes followed by a pending SO_ERROR on each fallback path. Preserve classifier counters and record one transport error without selecting a route, preparing PROXY v2 or connecting |
 | PROXY v2 | Independent SNI and fallback selection, strict 0/2 settings, shared reservation and 1 GiB cap, IPv4/IPv6/mapped bytes, metadata failures, partial header/prefix writes, EAGAIN, async connect, reverse reply, FIN ordering and pooled reuse. Raw paths skip queries and headers |
 | Hostname backends | Mandatory port, URLs rejected, startup resolution, IPv4 preference/IPv6-only selection, failure cleanup and resolved self-target validation |
 | Self targets | Exact/wildcard-loopback and mapped aliases in routes/fallback; other ports, remote peers and V6ONLY family independence |

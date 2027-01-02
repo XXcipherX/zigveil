@@ -364,6 +364,10 @@ the amount of opaque data a selected backend may receive.
 | Fatal socket/read error or admission/staging exhaustion | Close | Same |
 | Immediate/asynchronous failure of any selected backend | Close; no second destination | Same |
 
+Before selecting fallback, Zigveil checks the client socket for a pending error
+even if the last read returned data. A failed check closes the connection before
+any backend dial and counts as a client socket error.
+
 The hello deadline stays absolute. Partial input moves to fresh, bounded connect
 and prefix-send deadlines; fallback cannot hold staging indefinitely, even with
 idle timeout disabled. A timeout still counts when partial input is forwarded.

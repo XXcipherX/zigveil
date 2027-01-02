@@ -112,8 +112,9 @@ or both fds close; later reads cannot overtake that debt.
 Fallback is a default pre-routing destination: unknown/missing SNI, classifier
 failure, partial EOF and partial hello deadline may select it. Empty input, fatal
 transport errors and admission exhaustion never do. Selected backend failures
-never reroute. A partial deadline checks pending client SO_ERROR, then enters
-bounded connect/prefix phases; Server must reconcile the new fd and timer.
+never reroute. Check client SO_ERROR on every fallback path before recording
+selection, preparing PROXY v2 or dialing. Count a partial hello timeout only
+after a clear probe. Server must reconcile the new fd and bounded phase timer.
 
 Receive and parse up to 65536 bytes after `config.stageHeadroom()`. Keep the
 client prefix at its receive address. Use the matched route flag or, only for

@@ -573,8 +573,8 @@ syscalls, formatting, lookup, locks or counter dimensions.
 The behavior follows [recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html),
 [send(2)](https://man7.org/linux/man-pages/man2/send.2.html) and
 [SO_ERROR](https://man7.org/linux/man-pages/man7/socket.7.html). SO_ERROR retrieves
-and clears a pending error, so it is read only at the existing connect readiness,
-EPOLLERR and drained-ENOTCONN sites. A successful getsockopt can carry a nonzero
+and clears a pending error. Read it on connect readiness, EPOLLERR, drained
+ENOTCONN and before fallback selection. A successful getsockopt can carry a nonzero
 pending errno; the syscall can also fail itself. Both retain their exact errno and
 use the socket-probe operation, rather than attributing the outcome to a recv/send
 that did not report it. A pending error following shutdown ENOTCONN is counted once
@@ -582,8 +582,10 @@ as that probe's error, not as both errors. During connect only the backend's
 SO_ERROR belongs to `connect_failures`. Client errors still count as I/O.
 
 The same client/socket operation accounts for failed PROXY v2 endpoint queries
-on routes and fallback. A partial hello deadline probes pending client SO_ERROR before
-selection, so a known transport error cannot be counted as routing fallback.
+on routes and fallback. The first recv can return data before a pending reset,
+even before epoll registration. Every fallback path probes client SO_ERROR before
+counting routing or a partial timeout, preparing a header or creating a backend.
+An exact SNI match needs no additional probe.
 
 `io_errors` remains the aggregate of fatal socket outcomes after admission,
 including pre-routing client reads as before. Each event has exactly one

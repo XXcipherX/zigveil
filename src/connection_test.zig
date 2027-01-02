@@ -1118,6 +1118,46 @@ test "partial hello deadline selects bounded fallback once, empty EOF and timeou
     };
 }
 
+test "queued client data with a pending reset cannot select or prepare fallback" {
+    var config = try testConfig();
+    defer config.deinit(std.testing.allocator);
+    config.fallback = try Address.parseLiteral("127.0.0.1:9444");
+    const Input = enum { unknown, missing, invalid, partial_eof, deadline };
+    for ([_]u8{ 0, 2 }) |protocol| for ([_]Input{ .unknown, .missing, .invalid, .partial_eof, .deadline }) |input| {
+        config.raw.value.fallback_proxy_protocol = protocol;
+        var rig: Rig = .{};
+        rig.init(.{ .name = if (input == .missing) null else "unknown.example" });
+        switch (input) {
+            .unknown, .missing => {},
+            .invalid => rig.input[0] = 23,
+            .partial_eof, .deadline => {
+                rig.io.client.input = rig.input[0..15];
+                rig.io.client.eof = input == .partial_eof;
+            },
+        }
+        // The first recv succeeds before an EPOLLERR event can be dispatched.
+        rig.io.client.socket_error = .CONNRESET;
+        rig.drive(&config, 1);
+        try std.testing.expectEqual(rig.io.client.input.len, rig.io.client.offset);
+        if (input == .deadline) {
+            try std.testing.expectEqual(engine.State.hello, rig.conn.state);
+            rig.conn.expire(&rig.io, &config, config.raw.value.hello_timeout_ms, &rig.counts);
+        }
+        try std.testing.expectEqual(engine.CloseReason.io_error, rig.conn.reason);
+        try std.testing.expectEqual(.hello, rig.conn.closed_phase);
+        try std.testing.expect(!rig.conn.fallback and !rig.conn.hello_timeout and rig.conn.route == null);
+        try std.testing.expectEqual(@as(usize, 1), rig.io.client.error_checks);
+        try std.testing.expectEqual(@as(usize, 0), rig.io.connects);
+        try std.testing.expectEqual(@as(usize, 0), rig.io.proxy_queries);
+        try std.testing.expectEqual(@as(u64, @intFromBool(input == .unknown)), rig.counts.unknown_sni);
+        try std.testing.expectEqual(@as(u64, @intFromBool(input == .missing)), rig.counts.missing_sni);
+        try std.testing.expectEqual(@as(u64, @intFromBool(input == .invalid or input == .partial_eof)), rig.counts.invalid_client_hello);
+        inline for (.{ "routed", "fallback_routed", "timeouts", "connect_failures", "bytes_client_to_backend" }) |field|
+            try std.testing.expectEqual(@as(u64, 0), @field(rig.counts, field));
+        try expectIoEvent(rig.counts, "client_socket_errors", "connection_resets");
+    };
+}
+
 test "fallback does not hide transport errors or retry failed selected backends" {
     var config = try testConfig();
     defer config.deinit(std.testing.allocator);
@@ -1148,6 +1188,7 @@ test "fallback does not hide transport errors or retry failed selected backends"
         rig.drive(&config, 1);
         try std.testing.expectEqual(engine.CloseReason.connect_failed, rig.conn.reason);
         try std.testing.expectEqual(@as(usize, 1), rig.io.connects);
+        try std.testing.expectEqual(@as(usize, @intFromBool(unknown)), rig.io.client.error_checks);
         try std.testing.expectEqual(@as(u64, if (unknown) 1 else 0), rig.counts.fallback_routed);
         try std.testing.expect(std.meta.eql(if (unknown) config.fallback.? else config.routes[0].backend, rig.io.destination.?));
     };
