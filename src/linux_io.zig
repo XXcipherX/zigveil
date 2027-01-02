@@ -21,6 +21,11 @@ pub const Io = struct {
             .ok => {},
             .err => |err| return .{ .err = err },
         }
+        // The relay preserves stream bytes, including the byte at a TCP urgent mark.
+        switch (optionResult(fd, linux.SOL.SOCKET, linux.SO.OOBINLINE, 1)) {
+            .ok => {},
+            .err => |err| return .{ .err = err },
+        }
         if (self.tcp_keepalive) |keepalive| {
             const options = [_]struct { name: u32, value: u32 }{
                 .{ .name = linux.TCP.KEEPIDLE, .value = keepalive.idle_seconds },

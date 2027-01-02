@@ -803,6 +803,39 @@ class Integration(unittest.TestCase):
             self.assertFalse(sender_errors)
             self.assert_clean_drain(proxy)
 
+    def test_tcp_urgent_byte_and_following_data_cross_both_relay_directions(self):
+        for side in ("client", "backend"):
+            for queued_fin in (False, True):
+                with self.subTest(side=side, queued_fin=queued_fin), self.relay_pair() as peers:
+                    proxy, client, backend = peers
+                    source, target = (client, backend) if side == "client" else (backend, client)
+                    if SPLICE:
+                        # Qualify this source with opaque data, then actually use the pipe.
+                        bulk = bytes(range(256)) * 256
+                        for _ in range(2):
+                            with proxy.paused():
+                                source.sendall(bulk)
+                            self.assertEqual(bulk, exact(target, len(bulk)))
+                        if DIAGNOSTICS:
+                            proxy.snapshot()
+                            self.assertGreater(proxy.records("dataplane")[0]["splice_read_bytes"], 0)
+                    with proxy.paused():
+                        source.sendall(b"before")
+                        self.assertEqual(1, source.send(b"!", socket.MSG_OOB))
+                        source.sendall(b"after")
+                        if queued_fin:
+                            source.shutdown(socket.SHUT_WR)
+                    # In the open case the urgent mark must clear without waiting for FIN.
+                    expected = b"before!after"
+                    self.assertEqual(expected, exact(target, len(expected)))
+                    if not queued_fin:
+                        source.shutdown(socket.SHUT_WR)
+                    self.assertEqual(b"", target.recv(1))
+                    target.sendall(b"reply")
+                    target.shutdown(socket.SHUT_WR)
+                    self.assertEqual(b"reply", all_bytes(source))
+                    self.assert_clean_drain(proxy)
+
     def test_reset_releases_paused_source_without_idle_expiry(self):
         for side in ("client", "backend"):
             with self.subTest(side=side), self.relay_pair(

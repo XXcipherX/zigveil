@@ -29,6 +29,13 @@ pub const Direction = struct {
     splice_eligible: if (relay_pipe.enabled) bool else void = if (relay_pipe.enabled) false else {},
     short_reads: if (relay_pipe.enabled) u8 else void = if (relay_pipe.enabled) 0 else {},
 
+    pub fn useBuffered(self: *Direction) void {
+        if (relay_pipe.enabled) {
+            self.splice_eligible = false;
+            self.short_reads = 0;
+        }
+    }
+
     inline fn queued(self: *const Direction, borrow: Borrow) usize {
         if (relay_pipe.enabled) if (borrow) |pipe| return pipe.pending;
         return self.buffer.len;
@@ -278,6 +285,10 @@ pub const Connection = struct {
         self.state = if (connecting.complete) .relaying else .connecting;
     }
 
+    pub fn readDirection(self: *Connection, backend: bool) *Direction {
+        return if (backend) &self.to_client else &self.to_backend;
+    }
+
     fn pump(self: *Connection, io: anytype, direction: *Direction, source: i32, target: i32, forward: bool, now: u64, counts: *Counters) bool {
         // Shared pipes belong to this serving owner, never to a connection.
         // A callback may borrow them only while empty, and must return them
@@ -289,8 +300,7 @@ pub const Connection = struct {
         if (forward) io.metrics.add("pump_forward", 1) else io.metrics.add("pump_reverse", 1);
         if (relay_pipe.enabled and direction.short_reads == short_read_limit and direction.buffer.len == 0) {
             // Only this direction's drained short-message phase changes its mode.
-            direction.splice_eligible = false;
-            direction.short_reads = 0;
+            direction.useBuffered();
             io.metrics.add("pipe_deactivations", 1);
         }
         var calls: usize = 0;
@@ -376,9 +386,18 @@ pub const Connection = struct {
                 }
                 calls += 1;
                 const room = if (write_blocked) std.math.maxInt(usize) else relay_byte_budget - sent - direction.queued(borrow);
-                const result = if (relay_pipe.enabled and borrow != null)
-                    io.spliceRead(source, borrow.?.handle.fds[1], @min(room, borrow.?.handle.capacity - borrow.?.pending))
-                else read: {
+                const result = read: {
+                    if (relay_pipe.enabled and borrow != null) {
+                        const pipe = &borrow.?;
+                        const spliced = io.spliceRead(source, pipe.handle.fds[1], @min(room, pipe.handle.capacity - pipe.pending));
+                        if (spliced != .ok or spliced.ok != 0) break :read spliced;
+                        // FIN can make splice return zero at an urgent mark
+                        // before we see EPOLLPRI. Only recv confirms EOF.
+                        // Spill earlier bytes first and respect the call budget.
+                        if (pipe.pending != 0 or calls == relay_call_budget) break;
+                        borrow = null;
+                        calls += 1;
+                    }
                     const writable = direction.buffer.writable();
                     break :read io.recv(source, writable[0..@min(room, writable.len)]);
                 };

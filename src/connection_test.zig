@@ -18,6 +18,7 @@ const Endpoint = struct {
     output: [327680]u8 = undefined,
     length: usize = 0,
     max_read: usize = 65536,
+    splice_zero_at: ?usize = null,
     max_write: usize = 65536,
     writes_left: ?usize = null,
     eof: bool = false,
@@ -152,6 +153,9 @@ const Fake = struct {
         std.debug.assert(fd == 11 or fd == 13);
         const pipe = &self.pipes[if (fd == 11) @as(usize, 0) else 1];
         if (self.pipe_read_blocked or (self.pipe_page_full and pipe.len != 0)) return .{ .err = .AGAIN };
+        // A TCP urgent mark with FIN can stop splice while recv still has data.
+        const input = self.endpoint(source);
+        if (input.splice_zero_at == input.offset) return .{ .ok = 0 };
         const result = self.recv(source, pipe.data[pipe.len..][0..@min(bytes, @min(self.max_splice_read, pipe.data.len - pipe.len))]);
         switch (result) {
             .ok => |n| {
@@ -633,6 +637,39 @@ test "simultaneous bulk preserves both queues and FINs under partial writes" {
     try std.testing.expectEqual(@as(usize, 1), rig.io.open_attempts);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
     try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[1].len);
+}
+
+test "zero splice at an urgent mark spills earlier bytes and requires recv before FIN" {
+    if (!relay_pipe.enabled) return error.SkipZigTest;
+    var config = try testConfig();
+    defer config.deinit(std.testing.allocator);
+    var rig: Rig = .{};
+    rig.relay();
+    rig.conn.to_backend.splice_eligible = true;
+    rig.io.use_pipes = true;
+    const before = "before";
+    rig.io.max_splice_read = before.len;
+    rig.io.client.input = before ++ "!after";
+    rig.io.client.splice_zero_at = before.len;
+    rig.io.client.eof = true;
+    rig.io.backend.blocked = true;
+    rig.io.backend.eof = true;
+    rig.drive(&config, 1);
+    try std.testing.expectEqual(@as(usize, 2), rig.io.splice_reads_by_direction[0]);
+    try std.testing.expectEqual(before.len, rig.io.splice_bytes_by_direction[0]);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.pipes[0].len);
+    try std.testing.expectEqualStrings(before, rig.conn.to_backend.buffer.readable());
+    try std.testing.expect(!rig.conn.to_backend.eof);
+    try std.testing.expectEqual(@as(usize, 0), rig.io.backend.fins);
+
+    rig.io.backend.blocked = false;
+    rig.drive(&config, 2);
+    try std.testing.expectEqual(engine.State.closed, rig.conn.state);
+    try std.testing.expectEqual(engine.CloseReason.complete, rig.conn.reason);
+    try std.testing.expectEqualStrings(rig.io.client.input, rig.io.backend.output[0..rig.io.backend.length]);
+    try std.testing.expectEqual(@as(u64, rig.io.client.input.len), rig.counts.bytes_client_to_backend);
+    try std.testing.expectEqual(@as(usize, 1), rig.io.backend.fins);
+    try std.testing.expectEqual(@as(usize, 1), rig.io.client.fins);
 }
 
 test "shared source EAGAIN and page-slot pressure retain independent FIN halves" {

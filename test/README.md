@@ -49,7 +49,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Preservation | Hello plus coalesced tail, maximum prefix sent through small relay rings, unchanged receive address of the 65536-byte prefix after IPv4 and IPv6 PROXY v2 preparation |
 | Partial I/O and pressure | Short sends in both directions, full ring suppressing source reads, resume |
 | Adaptive direction selection | Bulk/short traffic in both orientations, independent activation and deactivation, later bulk reactivation, simultaneous bulk with EAGAIN/partial sends, exact bytes/FINs and a smaller Direction with splice and unchanged size in buffered builds |
-| EOF and FIN | Both half-close orders, drain before FIN/ENOTCONN, opposite buffered data, no repeated shutdown |
+| EOF and FIN | Both half-close orders, drain before FIN/ENOTCONN, opposite buffered data, no repeated shutdown, zero splice at an urgent mark with earlier bytes still queued |
 | Failures | Connect/read/write failures, fatal shutdown and ENOTCONN with pending reset on both peers |
 | Error dimensions | Exact errno through production read/write/shutdown/SO_ERROR paths; both socket roles, unknown errno, zero writes, aggregate consistency and no double count |
 | Socket summary | Mixed worker totals, disconnects by socket, remaining causes, empty sides, wrapping u64 arithmetic and unchanged raw JSON |
@@ -123,6 +123,11 @@ ten-second bound, then restarts the container on the same port with two workers.
 It requests SIGUSR1 at warn, checks both pools, one active route and a clean
 I/O footer, then sends more bytes on that same stream. The shutdown
 watchdog limits remain unchanged.
+
+TCP urgent data cases send MSG_OOB from each peer with and without a queued
+FIN. They require the urgent byte in order, the following bytes and a reply
+after half-close. With `--splice`, bulk traffic first qualifies that direction
+and diagnostic builds also check that splice transferred bytes.
 
 Controlled client and backend RST tests use zero SO_LINGER after an echoed prefix.
 The daemon is stopped temporarily with SIGSTOP while RST is queued, then resumed:

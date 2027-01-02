@@ -437,6 +437,14 @@ Only both completed halves or a fatal event end the connection.
 
 ## Shared splice relay
 
+SO_OOBINLINE keeps the urgent byte in the stream in both relay modes. Linux
+[TCP splice](https://codebrowser.dev/linux/linux/net/ipv4/tcp.c.html#1642)
+stops at the urgent mark even with this option. Watch EPOLLPRI while a source
+can read and is splice-eligible. That event returns just its direction to recv
+until another bulk read qualifies it. A mark and FIN can arrive before an event
+is dispatched, so a zero splice read requires confirmation by recv within the
+call budget. Spill older pipe bytes first if needed. No urgent flag is forwarded.
+
 An opaque buffered read of at least 16 KiB makes that direction eligible for splice;
 prefix size and accumulated tiny messages do not. Activation waits for the prefix
 and that direction's ring debt to drain. Splice can resume in the same callback
@@ -781,10 +789,10 @@ zero. Validation precedes DNS/bind: keepalive seconds are 1..32767, probes 1..12
 and user timeout 0..2147483647 ms, matching Linux's positive int option bounds.
 No partial object, unknown nested field or numeric overflow is accepted.
 
-Each owner's Io stores these settings once. Its configureSocket retains NODELAY,
+Each owner's Io stores these settings once. Its configureSocket sets NODELAY and SO_OOBINLINE,
 sets the keepalive parameters before enabling SO_KEEPALIVE, and sets USER_TIMEOUT
-only for a nonzero value. Defaults perform only the previous NODELAY call and do
-not overwrite inherited/kernel options. Server applies setup after capacity
+only for a nonzero value. Defaults leave inherited keepalive and user timeout
+options untouched. Server applies setup after capacity
 checks but before acquiring a slot; outgoing setup runs before connect. A client
 setup failure closes the fd, increments rejected and warns with client/errno
 context. Outgoing setup returns its exact errno as a connect failure and closes

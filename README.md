@@ -886,6 +886,8 @@ deadlines are tracked in a bounded indexed queue, with event-batch scheduling de
 Keepalive and TCP user timeout are explicit opt-ins; see [configuration](#configure-and-run).
 Omitted options preserve OS defaults. Socket-buffer sizes are not overridden;
 `TCP_NODELAY` is enabled to avoid holding small forwarding writes.
+`SO_OOBINLINE` keeps TCP urgent bytes in the original byte stream on both sockets.
+Zigveil forwards the bytes in order without reproducing the TCP urgent flag.
 
 Logs go to stderr. See [Logging](#logging) for levels and explicit snapshots.
 Counters include accepted,

@@ -73,9 +73,9 @@ listener backoff or relay scheduling. See [adaptive admission](../../../docs/DES
 interest and performs teardown. `pool.zig` retains generations between uses;
 reinitializing an occupied connection must never reset that metadata.
 
-Each owner's Io holds the configured optional TCP settings. configureSocket applies NODELAY
-and explicit keepalive/user timeout once on admission or before backend connect;
-defaults leave those kernel options untouched. Failed client setup closes before
+Each owner's Io holds the configured optional TCP settings. configureSocket applies
+NODELAY and SO_OOBINLINE once on admission or before backend connect. Keepalive
+and user timeout are applied only if configured. Failed client setup closes before
 pool acquisition and counts rejected with errno context; outgoing failure closes
 before fd transfer and remains a connect failure. Keep stream deadlines and byte
 accounting independent of kernel probes/ACKs; no relay-event socket setup is allowed.
@@ -140,6 +140,9 @@ pipes close once with Io, never with a slot. `relay_pipe.Pipe` is the owned hand
 Keep `Borrowed` local to a single pump. Its defer reclaims pending data before
 interest calculation or teardown. Check both pipe lengths in the I/O fixture.
 Adaptive eligibility and consecutive short-read counts belong to Direction.
+Watch PRI only for readable splice-eligible sources. Switch that direction to
+recv at urgent marks and confirm zero-byte TCP splice reads with recv before EOF.
+Keep earlier pipe bytes ordered and charge the confirmation to the call budget.
 Check deactivation at pump entry only against that direction's debt. Keep the
 16 KiB activation, 1 KiB short-read and 32-read thresholds, owner-local pair and
 connection-wide allocation-failure fallback. Opposite traffic must not activate,

@@ -205,6 +205,9 @@ pub const Server = struct {
                 if (event.events & linux.EPOLL.ERR != 0 and !(backend and conn.state == .connecting)) {
                     conn.checkSocketError(&self.io, backend, &self.counts);
                 }
+                // Linux splice stops at the urgent mark even with SO_OOBINLINE.
+                if (relay_pipe.enabled and event.events & linux.EPOLL.PRI != 0)
+                    conn.readDirection(backend).useBuffered();
                 // Earlier events in this batch may have consumed an entire timeout.
                 now = try self.refreshTime();
                 conn.drive(&self.io, self.config, now, backend, &self.counts);
@@ -390,7 +393,10 @@ pub const Server = struct {
             if (fd < 0) continue;
             const interest = slot.conn.interest(backend);
             var mask: u32 = 0;
-            if (interest.read) mask |= linux.EPOLL.IN | linux.EPOLL.RDHUP;
+            if (interest.read) {
+                mask |= linux.EPOLL.IN | linux.EPOLL.RDHUP;
+                if (relay_pipe.enabled and slot.conn.readDirection(backend).splice_eligible) mask |= linux.EPOLL.PRI;
+            }
             if (interest.write) mask |= linux.EPOLL.OUT;
             // Linux always reports ERR/HUP on a registered fd. Keep resets
             // observable under backpressure without spinning on a latched HUP.
