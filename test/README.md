@@ -85,6 +85,10 @@ empty input, fd/staging recovery with one slot, no unrelated connect failover an
 config preflight/version validation. Certificates are generated temporarily
 by OpenSSL. It does not require third-party Python packages.
 
+IPv6 `--check` cases verify specific failures for multicast, mapped listeners
+and link-local addresses without scope. They also cover valid native listeners
+and mapped IPv4 destinations, both as SNI routes and as fallback.
+
 Single- and multi-worker startup tests check one `Admission` section per text
 banner, process-wide limits, silence at `none` and unchanged JSON `started`
 events with protection enabled. Docker smoke checks the default banner and

@@ -168,6 +168,12 @@ pub const Config = struct {
             .address => |addr| addr,
             .host => return error.InvalidListenAddress,
         };
+        if (listen == .ip6) {
+            // TCP listeners are V6ONLY and SockAddress has no interface scope.
+            if (listen.ip6.isMultiCast()) return error.IPv6MulticastListener;
+            if (listen.ip6.isLinkLocal()) return error.IPv6LinkLocalRequiresScope;
+            if (std.Io.net.Ip4Address.fromIp6(listen.ip6) != null) return error.IPv4MappedListenerRequiresIPv4;
+        }
         const fallback_endpoint = if (raw.fallback) |text| try backend_mod.Endpoint.parse(text) else null;
         if (fallback_endpoint) |endpoint| if (endpoint == .address) try validateTarget(listen, endpoint.address);
         const routes = try allocator.alloc(Route, raw.routes.len);
@@ -234,7 +240,10 @@ pub const Config = struct {
 fn validateTarget(listen: Address, addr: Address) !void {
     switch (effectiveBackend(addr)) {
         .ip4 => |a| if (std.mem.allEqual(u8, &a.bytes, 0) or a.bytes[0] >= 224) return error.BackendMustBeUnicast,
-        .ip6 => |a| if (std.mem.allEqual(u8, &a.bytes, 0) or a.bytes[0] == 0xff) return error.BackendMustBeUnicast,
+        .ip6 => |a| {
+            if (std.mem.allEqual(u8, &a.bytes, 0) or a.isMultiCast()) return error.BackendMustBeUnicast;
+            if (a.isLinkLocal()) return error.IPv6LinkLocalRequiresScope;
+        },
     }
     if (backendTargetsListener(listen, addr)) return error.BackendEqualsListener;
 }

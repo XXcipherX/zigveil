@@ -112,6 +112,10 @@ SNI and labels longer than 63 bytes are rejected. Hostnames are at most 253 byte
 Use `[2001:db8::10]:443` for IPv6 endpoints. Zig 0.17.1 also accepts a dotted
 IPv4 suffix such as `[2001:db8::192.0.2.1]:443`. Of the IPv6 literals, only
 IPv4-mapped addresses (`::ffff:0:0/96`) count as IPv4 for backend validation.
+IPv6 listeners use `IPV6_V6ONLY`. Use a native IPv4 listener for a mapped address.
+The IPv6 wildcard `[::]` is valid for listening. IPv6 multicast and link-local
+addresses are rejected for listeners and backends. Zigveil has no interface
+scope setting for link-local addresses.
 Ports are mandatory and nonzero. Backends also accept `backend.example.com:443`.
 The same formats work for `fallback`.
 The listener remains a numeric IP endpoint. Backend names use ASCII DNS labels

@@ -1616,6 +1616,39 @@ class Integration(unittest.TestCase):
             self.assertIn(b"invalid config", result.stderr)
             self.assertNotIn(b"listening", result.stderr.lower())
 
+    def test_check_validates_ipv6_listener_and_destination_socket_constraints(self):
+        cases = (
+            ("[ff02::1]:443", "[::1]:9443", b"IPv6MulticastListener"),
+            ("[::ffff:127.0.0.1]:443", "[::1]:9443", b"IPv4MappedListenerRequiresIPv4"),
+            ("[::ffff:7f00:1]:443", "[::1]:9443", b"IPv4MappedListenerRequiresIPv4"),
+            ("[fe80::1]:443", "[::1]:9443", b"IPv6LinkLocalRequiresScope"),
+            ("[::]:443", "[fe80::1]:9443", b"IPv6LinkLocalRequiresScope"),
+            ("[::]:443", "[febf:ffff::1]:9443", b"IPv6LinkLocalRequiresScope"),
+            ("[::]:443", "[ff02::1]:9443", b"BackendMustBeUnicast"),
+            ("[::]:443", "[::ffff:127.0.0.1]:443", None),
+            ("[::1]:443", "[::1]:9443", None),
+            ("[2001:db8::192.0.2.1]:443", "[fd00::1]:9443", None),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for listen, backend, error in cases:
+                for fallback in (False, True):
+                    with self.subTest(listen=listen, backend=backend, fallback=fallback):
+                        config = {"listen": listen, "routes": [], "max_connections": 4, "max_handshakes": 2}
+                        if fallback:
+                            config["fallback"] = backend
+                        else:
+                            config["routes"].append({"sni": "example.com", "backend": backend})
+                        path.write_text(json.dumps(config), encoding="utf-8")
+                        result = subprocess.run([BINARY, "--check", str(path)], capture_output=True, timeout=5)
+                        if error is None:
+                            self.assertEqual(0, result.returncode, result.stderr)
+                            self.assertIn(b"config valid", result.stderr)
+                        else:
+                            self.assertEqual(1, result.returncode, result.stderr)
+                            self.assertIn(error, result.stderr)
+                            self.assertNotIn(b"config valid", result.stderr)
+
     def test_invalid_proxy_protocol_settings_fail_before_bind(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"

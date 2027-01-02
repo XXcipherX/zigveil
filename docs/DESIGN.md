@@ -168,6 +168,10 @@ Config validation rejects exact listener/backend equality and same-port loopback
 destinations behind wildcard listeners (IPv4 127/8, IPv6 ::1), for routes and
 fallback alike. Mapped IPv4 backends are checked as IPv4, including unicast checks.
 V6ONLY keeps IPv4/mapped backends independent of an IPv6 listener on the same port.
+Reject mapped and multicast IPv6 listeners before bind. Neither listener nor
+backend sockets specify an interface or scope ID, so reject IPv6 link-local
+addresses (`fe80::/10`) at validation, including a selected backend address.
+The IPv6 wildcard remains valid for listening. These checks also apply to `--check`.
 Different ports and remote addresses remain allowed. No interface, routing or NAT
 discovery is performed, so this does not prove the absence of every routing loop.
 

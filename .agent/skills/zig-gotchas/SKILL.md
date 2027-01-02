@@ -84,6 +84,9 @@ is accessed via a live pointer, and connection slices reference stable server sl
 
 Raw sockaddr ports are network byte order; IPv4 bytes must preserve their memory
 layout. IPv6 flow/scope are zero because scoped literals are unsupported.
+Use Ip6Address.isLinkLocal and isMultiCast to reject unusable TCP endpoints.
+Ip4Address.fromIp6 detects mapped literals, valid only on the backend side
+because IPv6 listeners use V6ONLY. Keep the listener wildcard [::] valid.
 getpeername/getsockname take `*sockaddr` and `*socklen_t`; initialize storage/length
 for each attempt, retry EINTR, validate returned family/length before casting.
 PROXY v2 uses the accepted socket's peer and local endpoint, including actual
