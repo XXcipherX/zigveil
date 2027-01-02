@@ -27,7 +27,10 @@ class WorkerDaemon(SingleDaemon):
             if key in options:
                 options[key] = max(options[key], options["workers"])
         super().__init__(backend, **options)
-        self.wait_for(lambda: listener_count(self) == self.config["workers"])
+
+    def listening(self):
+        # The base constructor owns cleanup if readiness fails before __enter__.
+        return listener_count(self) == self.config["workers"]
 
 
 def listener_count(daemon):
@@ -45,6 +48,37 @@ def worker_snapshots(daemon):
 
 
 class Workers(unittest.TestCase):
+    def test_partial_listener_timeout_cleans_up_before_context_entry(self):
+        fixture = None
+
+        class IncompleteStartup(WorkerDaemon):
+            def wait_for(self, predicate, timeout=5):
+                nonlocal fixture
+                # First let the real single listener bind. Only the harness
+                # now expects a second one, so startup speed cannot decide
+                # whether the guarded readiness check times out.
+                super().wait_for(lambda: SingleDaemon.listening(self), timeout)
+                fixture = self
+                self.config["workers"] = 2
+                super().wait_for(predicate, timeout=0.05)
+
+        try:
+            with self.assertRaisesRegex(AssertionError, "condition timed out"):
+                IncompleteStartup("127.0.0.1:1", workers=1)
+            self.assertIsNotNone(fixture)
+            # poll() would reap an exited child and hide a missing wait().
+            self.assertIsNotNone(fixture.process.returncode)
+            self.assertTrue(fixture.log_file.closed)
+            self.assertFalse(Path(fixture.directory.name).exists())
+        finally:
+            # A regression in the constructor must not leak the test process.
+            if fixture is not None:
+                if fixture.process.poll() is None:
+                    fixture.process.kill()
+                    fixture.process.wait(timeout=2)
+                fixture.log_file.close()
+                fixture.directory.cleanup()
+
     def test_adaptive_staging_uses_each_owners_actual_share(self):
         with base.Origin() as origin, WorkerDaemon(
                 origin.address, workers=2, max_connections=32, max_handshakes=9, adaptive_admission=True,

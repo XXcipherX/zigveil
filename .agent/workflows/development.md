@@ -139,7 +139,9 @@ Multi-worker changes require `test/workers.py` against debug/fast on every nativ
 CPU profile, instrumented and buffered builds, and the scratch restart smoke.
 The suite reuses existing real TLS, PROXY v2, FIN, reset and duplex cases, then
 checks distinct owners, summed bytes, partition limits, acknowledged levels,
-muted snapshots, repeated stop, no children and listener reclamation. Unit tests
+muted snapshots, repeated stop, no children and listener reclamation. Wait for
+all worker listeners through the base Daemon constructor's guarded readiness
+check so a startup timeout also reaps the child and releases the fixture. Unit tests
 inject comptime init/spawn/event-loop failure through the production lifecycle.
 Require the exact injected startup error before checking joins, signal scope,
 completion fd and listener cleanup. Keep those hooks absent from shipping

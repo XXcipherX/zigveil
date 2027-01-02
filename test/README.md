@@ -25,7 +25,10 @@ it substitutes recv/send/connect/shutdown operations, not state transitions.
 distinct reuseport listeners and serving owners, exact aggregate bytes, uneven
 capacity partitions, log-level acknowledgements, muted snapshots, SIGINT/SIGTERM
 with live slots, repeated signals, sixteen owners, fd limits and port reuse.
-It also reuses existing real TLS, route and fallback PROXY v2, duplex/backpressure, TCP
+The startup-timeout case requires two listeners after one real listener has
+bound. It checks that the constructor reaps the child, closes the log and
+removes the temporary directory before the context manager can take over.
+The suite also reuses existing real TLS, route and fallback PROXY v2, duplex/backpressure, TCP
 options, both FIN orders and reset-accounting fixtures. Use `--buffered` for the
 splice-disabled build and `--diagnostics` for instrumented snapshots.
 Ordinary CI runs this on amd64 baseline/v3 and arm64; baseline amd64 additionally
