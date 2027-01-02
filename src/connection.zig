@@ -71,7 +71,6 @@ pub const Connection = struct {
     to_client: Direction,
     entered_ms: u64,
     activity_ms: u64,
-    pipe_failed: if (relay_pipe.enabled) bool else void = if (relay_pipe.enabled) false else {},
 
     pub fn init(client: i32, stage: []u8, forward: []u8, reverse: []u8, now: u64) Connection {
         return .{
@@ -373,13 +372,9 @@ pub const Connection = struct {
                 // Drain this direction's ring debt first, then resume splice
                 // in the same callback. Variable read sizes and fairness must
                 // not strand a bulk stream on the copying path after one spill.
-                if (relay_pipe.enabled and self.stage == null and borrow == null and direction.buffer.len == 0 and
-                    direction.splice_eligible and !self.pipe_failed)
-                {
-                    if (io.openRelayPipes(direction.buffer.data.len)) |pipes|
-                        borrow = .{ .handle = pipes[if (forward) @as(usize, 0) else 1] }
-                    else
-                        self.pipe_failed = true;
+                if (relay_pipe.enabled and self.stage == null and borrow == null and direction.buffer.len == 0 and direction.splice_eligible) {
+                    if (io.openRelayPipes(direction.buffer.data.len, now)) |pipes|
+                        borrow = .{ .handle = pipes[if (forward) @as(usize, 0) else 1] };
                 }
                 calls += 1;
                 const room = if (write_blocked) std.math.maxInt(usize) else relay_byte_budget - sent - direction.queued(borrow);

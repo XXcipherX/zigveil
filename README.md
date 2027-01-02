@@ -559,8 +559,11 @@ blocked or partial output is saved in that connection's bounded ring. The
 original prefix stays ordered, and connections never share pending bytes.
 Each direction selects its mode independently. After 32 consecutive splice reads
 smaller than 1 KiB, that drained direction returns to buffered forwarding; a later
-large read can qualify again. Pipe allocation failure
-also keeps the buffered path usable. Build with `-Drelay_splice=false` to disable
+large read can qualify again. Pipe setup failures leave buffered forwarding
+available. After temporary fd or memory pressure, each worker can retry on bulk
+traffic after one second. A pipe resize denied by policy or quota (EPERM) uses
+a 30-second delay. A capacity mismatch or a failed pipe drain disables splice
+for that worker. Build with `-Drelay_splice=false` to disable
 this path for a controlled comparison.
 
 EOF stops only that read half. Its remaining prefix/ring/pipe bytes are sent before

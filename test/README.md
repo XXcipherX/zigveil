@@ -50,6 +50,7 @@ cleanup and peer shutdown on worker error, with allocator leak checking.
 | Preservation | Hello plus coalesced tail, maximum prefix sent through small relay rings, unchanged receive address of the 65536-byte prefix after IPv4 and IPv6 PROXY v2 preparation |
 | Partial I/O and pressure | Short sends in both directions, full ring suppressing source reads, resume |
 | Adaptive direction selection | Bulk/short traffic in both orientations, independent activation and deactivation, later bulk reactivation, simultaneous bulk with EAGAIN/partial sends, exact bytes/FINs and a smaller Direction with splice and unchanged size in buffered builds |
+| Shared pipes | Temporary and permanent setup errors, resize policy, retry boundary, pair reuse and final descriptor cleanup. The Linux suite forces a partial allocation and checks recovery on the same connection |
 | EOF and FIN | Both half-close orders, drain before FIN/ENOTCONN, opposite buffered data, no repeated shutdown, zero splice at an urgent mark with earlier bytes still queued |
 | Failures | Connect/read/write failures, fatal shutdown and ENOTCONN with pending reset on both peers |
 | Error dimensions | Exact errno through production read/write/shutdown/SO_ERROR paths; both socket roles, unknown errno, zero writes, aggregate consistency and no double count |

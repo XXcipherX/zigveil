@@ -145,8 +145,10 @@ Watch PRI only for readable splice-eligible sources. Switch that direction to
 recv at urgent marks and confirm zero-byte TCP splice reads with recv before EOF.
 Keep earlier pipe bytes ordered and charge the confirmation to the call budget.
 Check deactivation at pump entry only against that direction's debt. Keep the
-16 KiB activation, 1 KiB short-read and 32-read thresholds, owner-local pair and
-connection-wide allocation-failure fallback. Opposite traffic must not activate,
+16 KiB activation, 1 KiB short-read and 32-read thresholds and owner-local pair.
+Io owns the retry deadline for temporary pipe setup failures. Use dispatch time
+and retry only on eligible reads after ring drain. Never cache failure on a
+connection. Reclaim failures disable the pair permanently. Opposite traffic must not activate,
 reset or deactivate its peer's adaptive state. Verify the smaller Direction
 layout with splice and the unchanged buffered-only layout.
 Short-message fallback, prefix order,

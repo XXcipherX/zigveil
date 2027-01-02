@@ -460,8 +460,8 @@ An opaque buffered read of at least 16 KiB makes that direction eligible for spl
 prefix size and accumulated tiny messages do not. Activation waits for the prefix
 and that direction's ring debt to drain. Splice can resume in the same callback
 after draining a previous ring spill. Reads respect the remaining byte quantum
-while the destination is writable, avoiding fairness-induced pipe debt. The
-each serving owner lazily acquires two bounded
+while the destination is writable, avoiding fairness-induced pipe debt.
+Each serving owner lazily acquires two bounded
 NONBLOCK/CLOEXEC pipes, resized to the configured ring capacity. Failure closes
 partial allocations and leaves buffered forwarding available.
 
@@ -486,8 +486,15 @@ fit the existing Direction padding on supported CI targets; the corresponding
 connection-wide fields are removed. One mode check runs at each pump entry,
 replacing the connection-wide check. No new allocation, pipe, queue or syscall is
 added by selection itself; actual CPU/throughput effects depend on traffic.
-Pipe allocation failure remains connection-wide because the serving owner's
-shared pair is unavailable to both directions. The shared pipes remain
+Each owner's Io holds a ready pair, an earliest retry time or a permanent
+disablement flag. After descriptor or memory pressure or an interrupted
+allocation, retry on the next eligible read at least one second later. EPERM
+from F_SETPIPE_SZ can signal a [temporary page quota or a size policy](https://man7.org/linux/man-pages/man2/F_GETPIPE_SZ.2const.html),
+so retry that case after 30 seconds. Unsupported operations, a rounded capacity
+and failed reclamation disable splice for that owner. No timer, additional clock
+read or per-connection failure flag is needed. During backoff both directions
+use their rings and retain eligibility. Only actual failed allocation attempts
+increment `pipe_fallbacks`. The shared pipes remain
 owned by Io and close once at server teardown. Ignore SIGPIPE at executable
 entry so both splice and stderr pipe failures return EPIPE in every build.
 Socket errors retain typed accounting. Failed log writes stop at the sink.

@@ -8,10 +8,25 @@ const Result = @import("io_result.zig").Result;
 const relay_pipe = @import("relay_pipe.zig");
 const proxy_protocol = @import("proxy_protocol.zig");
 
+const PipeState = union(enum) {
+    retry_at_ms: u64,
+    ready: relay_pipe.Pair,
+    disabled,
+
+    fn setupFailure(err: linux.E, now_ms: u64, comptime resizing: bool) PipeState {
+        return switch (err) {
+            .MFILE, .NFILE, .NOMEM, .NOBUFS, .AGAIN, .INTR => .{ .retry_at_ms = now_ms +| 1000 },
+            // F_SETPIPE_SZ can report the user's temporary pipe page limit
+            // or a persistent size policy. Probe that case less often.
+            .PERM => if (resizing) .{ .retry_at_ms = now_ms +| 30_000 } else .disabled,
+            else => .disabled,
+        };
+    }
+};
+
 pub const Io = struct {
     metrics: @import("metrics.zig").Metrics = .{},
-    shared_pipes: if (relay_pipe.enabled) ?relay_pipe.Pair else void = if (relay_pipe.enabled) null else {},
-    shared_attempted: if (relay_pipe.enabled) bool else void = if (relay_pipe.enabled) false else {},
+    shared_pipes: if (relay_pipe.enabled) PipeState else void = if (relay_pipe.enabled) .{ .retry_at_ms = 0 } else {},
     tcp_keepalive: ?config_mod.TcpKeepalive = null,
     tcp_user_timeout_ms: u32 = 0,
 
@@ -137,15 +152,20 @@ pub const Io = struct {
         }
     }
 
-    pub fn openRelayPipes(self: *Io, capacity: usize) ?relay_pipe.Pair {
+    pub fn openRelayPipes(self: *Io, capacity: usize, now_ms: u64) ?relay_pipe.Pair {
         if (!relay_pipe.enabled) return null;
-        if (relay_pipe.enabled) {
-            if (self.shared_attempted) {
-                if (self.shared_pipes != null) self.metrics.add("pipe_reuses", 1);
-                return self.shared_pipes;
-            }
-            self.shared_attempted = true;
+        switch (self.shared_pipes) {
+            .ready => |pipes| {
+                self.metrics.add("pipe_reuses", 1);
+                return pipes;
+            },
+            .disabled => return null,
+            .retry_at_ms => |when| if (now_ms < when) return null,
         }
+        return self.allocateRelayPipes(capacity, now_ms);
+    }
+
+    fn allocateRelayPipes(self: *Io, capacity: usize, now_ms: u64) ?relay_pipe.Pair {
         var pipes: relay_pipe.Pair = undefined;
         var opened: usize = 0;
         var complete = false;
@@ -158,23 +178,29 @@ pub const Io = struct {
         };
         for (&pipes) |*pipe| {
             self.metrics.add("pipe2", 1);
-            if (linux.errno(linux.pipe2(&pipe.fds, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return null;
+            const err = linux.errno(linux.pipe2(&pipe.fds, .{ .NONBLOCK = true, .CLOEXEC = true }));
+            if (err != .SUCCESS) {
+                self.shared_pipes = PipeState.setupFailure(err, now_ms, false);
+                return null;
+            }
             opened += 1;
             self.metrics.add("fcntl", 1);
             const rc = linux.fcntl(pipe.fds[0], linux.F.SETPIPE_SZ, capacity);
             // Never serve through tiny quota-reduced pipes. Both allocations
             // must meet the bounded configured capacity or use the ring path.
-            if (linux.errno(rc) != .SUCCESS or rc != capacity) return null;
+            const resize_err = linux.errno(rc);
+            if (resize_err != .SUCCESS or rc != capacity) {
+                self.shared_pipes = if (resize_err == .SUCCESS) .disabled else PipeState.setupFailure(resize_err, now_ms, true);
+                return null;
+            }
             pipe.capacity = capacity;
         }
         complete = true;
         self.metrics.add("pipe_activations", 1);
         self.metrics.add("pipe_live", 1);
         self.metrics.maximum("pipe_max_capacity", capacity);
-        if (relay_pipe.enabled) {
-            self.shared_pipes = pipes;
-            self.metrics.maximum("shared_pipe_capacity", capacity);
-        }
+        self.shared_pipes = .{ .ready = pipes };
+        self.metrics.maximum("shared_pipe_capacity", capacity);
         return pipes;
     }
 
@@ -187,10 +213,10 @@ pub const Io = struct {
     }
 
     pub fn disableSharedPipes(self: *Io) void {
-        if (relay_pipe.enabled) if (self.shared_pipes) |pipes| {
-            self.destroyPipes(pipes);
-            self.shared_pipes = null;
-        };
+        if (relay_pipe.enabled) {
+            if (self.shared_pipes == .ready) self.destroyPipes(self.shared_pipes.ready);
+            self.shared_pipes = .disabled;
+        }
     }
 
     pub fn deinit(self: *Io) void {
@@ -580,6 +606,39 @@ test "default TCP setup leaves inherited keepalive and user timeout untouched" {
     try std.testing.expectEqual(@as(i32, 7), try testIntegerOption(fd, linux.IPPROTO.TCP, linux.TCP.KEEPCNT));
     try std.testing.expectEqual(@as(i32, 234567), try testIntegerOption(fd, linux.IPPROTO.TCP, linux.TCP.USER_TIMEOUT));
     try std.testing.expectEqual(linux.E.BADF, io.configureSocket(-1).err);
+}
+
+test "pipe setup retries pressure and distinguishes resize policy from permanent errors" {
+    for ([_]linux.E{ .MFILE, .NFILE, .NOMEM, .NOBUFS, .AGAIN, .INTR }) |err| {
+        const retry: PipeState = .{ .retry_at_ms = 1042 };
+        try std.testing.expectEqual(retry, PipeState.setupFailure(err, 42, false));
+        try std.testing.expectEqual(retry, PipeState.setupFailure(err, 42, true));
+    }
+    try std.testing.expectEqual(PipeState{ .retry_at_ms = 30_042 }, PipeState.setupFailure(.PERM, 42, true));
+    try std.testing.expectEqual(PipeState{ .retry_at_ms = std.math.maxInt(u64) }, PipeState.setupFailure(.MFILE, std.math.maxInt(u64) - 1, false));
+    try std.testing.expect(PipeState.setupFailure(.PERM, 42, false) == .disabled);
+    try std.testing.expect(PipeState.setupFailure(.INVAL, 42, true) == .disabled);
+}
+
+test "worker retries at the deadline, reuses both pipes and never reopens disabled pipes" {
+    if (!relay_pipe.enabled) return error.SkipZigTest;
+    var io: Io = .{ .shared_pipes = PipeState.setupFailure(.MFILE, 42, false) };
+    defer io.deinit();
+    const capacity = std.heap.pageSize();
+    try std.testing.expect(io.openRelayPipes(capacity, 1041) == null);
+    if (@import("metrics.zig").enabled) try std.testing.expectEqual(@as(u64, 0), io.metrics.get("pipe2"));
+    const pipes = io.openRelayPipes(capacity, 1042) orelse return error.TestExpectedSharedPipes;
+    const reused = io.openRelayPipes(capacity, 1043) orelse return error.TestExpectedSharedPipes;
+    try std.testing.expectEqual(pipes, reused);
+    io.disableSharedPipes();
+    try std.testing.expect(io.openRelayPipes(capacity, std.math.maxInt(u64)) == null);
+    for (pipes) |pipe| for (pipe.fds) |fd| {
+        try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
+    };
+    if (@import("metrics.zig").enabled) {
+        try std.testing.expectEqual(@as(u64, 2), io.metrics.get("pipe2"));
+        try std.testing.expectEqual(@as(u64, 0), io.metrics.get("pipe_live"));
+    }
 }
 
 test "backend sockets are configured before connect and failed setup releases its fd" {

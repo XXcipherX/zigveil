@@ -769,7 +769,7 @@ test "stop signals close the listener once and release every connection phase" {
     }
     var pipe_fds: [4]i32 = @splat(-1);
     if (relay_pipe.enabled) {
-        const pipes = server.io.openRelayPipes(ring_bytes) orelse return error.TestExpectedSharedPipes;
+        const pipes = server.io.openRelayPipes(ring_bytes, server.now_ms) orelse return error.TestExpectedSharedPipes;
         for (pipes, 0..) |pipe, at| @memcpy(pipe_fds[at * 2 ..][0..2], &pipe.fds);
     }
     // Also cover a listener disarmed by accept backoff; integration covers the

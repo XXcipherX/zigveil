@@ -1511,17 +1511,35 @@ class Integration(unittest.TestCase):
                 baseline = len(os.listdir(f"/proc/{pid}/fd"))
                 try:
                     resource.prlimit(pid, resource.RLIMIT_NOFILE, (baseline + 2, old[1]))
-                    client.sendall(payload)
+                    with proxy.paused():
+                        client.sendall(payload[:65536])
+                    client.sendall(payload[65536:])
                     self.assertEqual(payload, exact(client, len(payload)))
                     self.assertEqual(baseline, len(os.listdir(f"/proc/{pid}/fd")))
+                    if DIAGNOSTICS:
+                        proxy.snapshot()
+                        pressure, = proxy.records("dataplane")
+                        self.assertGreaterEqual(pressure["pipe2"], 2)
+                        self.assertGreater(pressure["pipe_fallbacks"], 0)
+                        self.assertEqual(0, pressure["pipe_live"])
                 finally:
                     resource.prlimit(pid, resource.RLIMIT_NOFILE, old)
+                # The same worker must retry on the existing stream after
+                # the one-second cooldown. No reconnect or restart is needed.
+                time.sleep(1.05)
                 client.sendall(payload)
                 self.assertEqual(payload, exact(client, len(payload)))
+                self.assertEqual(baseline + 4, len(os.listdir(f"/proc/{pid}/fd")))
+                if DIAGNOSTICS:
+                    proxy.snapshot()
+                    recovered, = proxy.records("dataplane")
+                    self.assertEqual(1, recovered["pipe_live"])
+                    self.assertGreater(recovered["splice_read_bytes"], 0)
                 client.shutdown(socket.SHUT_WR)
                 self.assertEqual(b"", client.recv(1))
             proxy.wait_for(lambda: proxy.snapshot()["active"] == 0)
-            self.assertEqual(6, len(os.listdir(f"/proc/{pid}/fd")))
+            # Only the two session sockets have gone away.
+            self.assertEqual(baseline + 2, len(os.listdir(f"/proc/{pid}/fd")))
             self.assert_io_dimensions(proxy.snapshot(), 0)
 
     def test_splice_live_pipes_half_close_reset_and_repeated_slot_reuse(self):

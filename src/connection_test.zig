@@ -120,7 +120,7 @@ const Fake = struct {
         return if (self.finish_failed) .{ .err = .CONNREFUSED } else .{ .ok = {} };
     }
 
-    pub fn openRelayPipes(self: *Fake, _: usize) ?relay_pipe.Pair {
+    pub fn openRelayPipes(self: *Fake, _: usize, _: u64) ?relay_pipe.Pair {
         if (!self.pipe_attempted) self.open_attempts += 1;
         if (self.pipe_attempted and !self.shared_open) return null;
         self.pipe_attempted = true;
@@ -765,7 +765,7 @@ test "uneven large splice reads stop at the byte quantum without forcing a copie
     try std.testing.expectEqual(@as(u64, 0), rig.counts.io_errors);
 }
 
-test "pipe allocation fallback is once per serving owner; prefix debt cannot be overtaken" {
+test "explicit pipe disable persists for the serving owner; prefix debt cannot be overtaken" {
     if (!relay_pipe.enabled) return error.SkipZigTest;
     var config = try testConfig();
     defer config.deinit(std.testing.allocator);
