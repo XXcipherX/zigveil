@@ -106,8 +106,9 @@ restarts the same container with both controls enabled.
 The JSON socket harness checks each explicit generation against process totals.
 It reconciles route selections, active slots, connect failures, rejection causes,
 returned staging slots, prefix completions and the sum of phase durations.
-Tests distinguish configured SNI `fallback` from `@fallback` on the same
-endpoint, suppress raw unknown names, verify DEBUG timing fields and exercise
+Tests distinguish configured SNI names `fallback` and `unselected` from the
+special JSON DEBUG close labels on the same endpoint, check snapshot labels,
+suppress raw unknown names, verify DEBUG timing fields and exercise
 peak occupancy and pressure transitions at uneven worker capacities. Muted
 snapshots retain IP and pacing refusal causes across workers and log levels.
 For each SIGUSR1 the harness also reconciles both disconnect rows to the errno totals,

@@ -21,8 +21,10 @@ Text log filters need updating for `Active` and `New` summaries, grouped
 warnings, compact DEBUG closes and the multiline SIGUSR1 report. Look for
 `Zigveil Statistics` through `Other I/O errors`. Worker rows replace separate
 text `worker_stats` messages. Checks that need the full typed counter set
-should use `"log_format": "json"`. JSON events, fields and message formats
-remain unchanged. The deadline breakdown and formatted means appear only in
+should use `"log_format": "json"`. JSON events and fields remain unchanged.
+In JSON DEBUG `connection_closed` messages, collectors should map `sni:fallback`
+and `sni:unselected` to the corresponding configured names. Bare `fallback`
+and `unselected` remain special. The deadline breakdown and formatted means appear only in
 text. Take new baselines after restart because counters and peaks start over.
 
 Omitted `per_ip` keeps all source limits off. Older binaries reject this new

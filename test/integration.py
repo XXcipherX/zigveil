@@ -533,6 +533,32 @@ class Integration(unittest.TestCase):
                 times = {row["stage"]: (row["samples"], row["incomplete"]) for row in proxy.records("timing_stats")}
                 self.assertEqual({"hello": (3, 1), "connect": (2, 0), "prefix": (2, 0), "staging": (3, 1)}, times)
 
+    def test_json_debug_separates_reserved_sni_names_from_special_close_labels(self):
+        cases = ((hello("FALLBACK"), "sni:fallback"),
+                 (hello("Unselected"), "sni:unselected"),
+                 (hello(), "example.com"),
+                 (hello("private.invalid"), "fallback"),
+                 (b"", "unselected"))
+        with Origin() as origin:
+            routes = [{"sni": name, "backend": origin.address}
+                      for name in ("Fallback", "UNSELECTED", "example.com")]
+            with Daemon(origin.address, routes=routes, fallback=origin.address, log_level="debug") as proxy:
+                for wire, _ in cases:
+                    with proxy.connect() as client:
+                        client.sendall(wire)
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(wire, all_bytes(client))
+                self.assert_clean_drain(proxy)
+                closed = [row for row in proxy.events() if row.get("event") == "connection_closed"]
+                self.assertEqual(len(cases), len(closed))
+                for (_, label), row in zip(cases, closed):
+                    self.assertEqual("debug", row["level"])
+                    self.assertIn(f" | route={label} | reason=", row["message"])
+                self.assertNotIn("private.invalid", proxy.logs())
+                # Only DEBUG messages escape the colliding names.
+                self.assertCountEqual(["fallback", "unselected", "example.com", "@fallback"],
+                                      [row["route"] for row in proxy.records("route_stats")])
+
     def test_partial_eof_timeout_and_empty_input_fallback_policy(self):
         received = []
         def after_fin(sock):

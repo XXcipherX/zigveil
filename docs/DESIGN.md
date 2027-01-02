@@ -706,6 +706,10 @@ syscall per close. A partial hello deadline selecting fallback is retained as a 
 The ID is the generation-tagged client token, so reused slots remain distinguishable.
 Route pointers refer to immutable config that outlives Server; no staged name or
 payload slice survives. No new successful recv/send/splice bookkeeping is needed.
+JSON DEBUG close messages retain the special labels `fallback` and `unselected`.
+Prefix only the two colliding configured names with `sni:`. A colon cannot occur
+in a configured name and both escaped labels fit the existing 253-byte bound.
+Text closes and route snapshots keep the `@` convention for special labels.
 SIGUSR1 bypasses the verbosity threshold because it is an explicit diagnostic.
 Text prints an overview first, followed by worker shares, admission, routing,
 timings, used routes, deadlines and socket outcomes. Uptime uses the monotonic

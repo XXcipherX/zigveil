@@ -727,8 +727,10 @@ DEBUG emits one close record per admitted connection, including the worker-local
 ID, configured route, lifetime, reason, phase and setup timings. Text uses
 `@fallback` and `@unselected` for special destinations. A partial hello that
 expired before selecting fallback adds `hello timeout → fallback`. JSON keeps
-the original message keys including `hello_timeout=true`. No client addresses,
-payloads or untrusted SNI values are logged.
+the original message keys including `hello_timeout=true`. In JSON close messages,
+`route=fallback` and `route=unselected` retain their special meanings. Configured
+SNI names matching those labels appear as `sni:fallback` and `sni:unselected`.
+No client addresses, payloads or untrusted SNI values are logged.
 
 ```text
 2026-10-11T13:17:29Z DEBUG Worker 0 | #3145732 | example.com | 42.315s | io error · relay 192.0.2.10:443 · backend socket · EPIPE (32) | hello 17ms connect 3ms prefix 0ms staging 20ms

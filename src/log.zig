@@ -421,10 +421,8 @@ pub const Logger = struct {
             body.append(" staging {d}ms", .{detail.setup.staging_ms});
             return self.emit(.debug, "connection_closed", body.slice());
         }
-        // The text-only sentinel prefix disambiguates configured SNI names.
-        const route = if (std.mem.startsWith(u8, detail.route, "@")) detail.route[1..] else detail.route;
         body.append("connection id={d} | closed | duration={f}s | route={s} | reason={s}", .{
-            detail.id, Seconds{ .ms = detail.lifetime_ms }, route, if (detail.zero_write) "zero_write" else detail.reason,
+            detail.id, Seconds{ .ms = detail.lifetime_ms }, jsonCloseRoute(detail.route), if (detail.zero_write) "zero_write" else detail.reason,
         });
         appendContext(&body, detail.context);
         if (detail.hello_timeout) body.append(" hello_timeout=true", .{});
@@ -484,6 +482,15 @@ const Message = struct {
         return self.bytes[0..self.len];
     }
 };
+
+// Preserve the original JSON sentinel labels. Only the two colliding
+// configured names need escaping, and ':' cannot occur in a valid SNI.
+fn jsonCloseRoute(route: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, route, "@")) return route[1..];
+    if (std.mem.eql(u8, route, "fallback")) return "sni:fallback";
+    if (std.mem.eql(u8, route, "unselected")) return "sni:unselected";
+    return route;
+}
 
 fn batchLabel(comptime level: Level, comptime name: []const u8) []const u8 {
     if (level == .warn) return warningLabel(@field(Warning, name));
