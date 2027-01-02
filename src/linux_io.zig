@@ -423,10 +423,14 @@ pub fn close(fd: i32) void {
     if (fd >= 0) _ = linux.close(fd);
 }
 
-pub fn nowMs() !u64 {
+pub fn nowNs() !u64 {
     var time: linux.timespec = undefined;
     if (linux.errno(linux.clock_gettime(.MONOTONIC, &time)) != .SUCCESS) return error.ClockFailed;
-    return @as(u64, @intCast(time.sec)) * 1000 + @as(u64, @intCast(time.nsec)) / 1_000_000;
+    return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
+}
+
+pub fn nowMs() !u64 {
+    return (try nowNs()) / std.time.ns_per_ms;
 }
 
 pub fn checkFdLimit(max_connections: u32) !void {

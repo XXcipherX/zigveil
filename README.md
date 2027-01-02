@@ -301,7 +301,7 @@ slots could add this field after checking legitimate bursts on its busiest NAT.
 | --- | --- |
 | `max_handshakes` | Staging slots held by this IP, from admission through ClientHello, backend connect and complete prefix send. At most the process `max_handshakes`. |
 | `max_connections` | Live slots including handshakes and half-closed streams. At most the process `max_connections`. |
-| `rate_per_second` | New admissions per second averaged over time, up to 1,000,000. A token bucket refills continuously with millisecond precision. |
+| `rate_per_second` | New admissions per second averaged over time, up to 1,000,000. The token bucket computes refill from elapsed monotonic nanoseconds. |
 | `burst` | Initial and maximum tokens. Omitted or zero uses one second of rate. A positive burst requires a rate and cannot exceed 60 seconds of rate or 1,000,000. |
 
 Each of the first three limits is independent and defaults to zero (off).

@@ -312,11 +312,14 @@ pub const Server = struct {
                 self.reject(fd, if (self.pool.free == null) .connection_capacity else .handshake_capacity, null);
                 continue;
             }
-            const now = self.refreshTime() catch |err| {
+            // Use one sample for the per-IP bucket and millisecond deadlines.
+            const now_ns = net.nowNs() catch |err| {
                 self.io.metrics.add("close", 1);
                 net.close(fd);
                 return err;
             };
+            const now = now_ns / std.time.ns_per_ms;
+            self.now_ms = now;
             if (self.details.admission.limited(now)) {
                 self.reject(fd, .admission_paced, null);
                 continue;
@@ -327,7 +330,7 @@ pub const Server = struct {
                     self.reject(fd, .metadata_failed, null);
                     continue;
                 };
-                switch (table.admit(address, now)) {
+                switch (table.admit(address, now_ns)) {
                     .admitted => |index| ip_index = index,
                     .rejected => |reason| {
                         self.reject(fd, reason, null);
@@ -626,8 +629,9 @@ test "admission configures accepted TCP sockets and rejects setup failure before
     try std.testing.expectEqual(@as(u32, 1), server.details.admission.staged);
     try std.testing.expect(server.details.admission.next_ms == null);
     try std.testing.expectEqual(@as(u64, 1), server.details.rejections.socket_setup);
-    const claim = table.admit(endpoint, server.now_ms).admitted;
-    try std.testing.expectEqual(logging.Warning.ip_connections, table.admit(endpoint, server.now_ms).rejected);
+    const now_ns = server.now_ms * std.time.ns_per_ms;
+    const claim = table.admit(endpoint, now_ns).admitted;
+    try std.testing.expectEqual(logging.Warning.ip_connections, table.admit(endpoint, now_ns).rejected);
     table.release(claim, .both);
 }
 

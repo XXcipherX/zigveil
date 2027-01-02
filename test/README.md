@@ -4,6 +4,9 @@ The Linux suites exercise per-IP staging release before connection close,
 address isolation on loopback, IPv6 listeners, rate history across empty EOF
 and simultaneous same-source accepts on separate reuseport workers. The worker
 suite repeats the shared-budget checks under ThreadSanitizer in Linux CI.
+Per-IP unit tests use explicit nanosecond timestamps to check a one-token
+burst at maximum rate, fractional refill, reordered samples and saturation
+at maximum debt.
 Adaptive cases cover staggered worker capacities, a whole accept burst,
 pressure from silent handshakes or established relays, recovery on prefix drain
 and interaction with IP quotas. Existing relays exchange bytes during pacing.

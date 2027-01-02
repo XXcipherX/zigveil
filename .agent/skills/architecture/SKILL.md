@@ -56,7 +56,10 @@ on socket setup failure. Keep the token spent. Reconcile returns the handshake
 claim with staging. Drop returns the connection claim plus any retained stage.
 An index is valid only for a still-pinned dimension. Rate-only and released
 dimensions must skip dereferencing it. Preserve full-key comparisons, bounded
-search and unexpired debt. See [per-IP accounting](../../../docs/DESIGN.md#per-ip-accounting).
+search and unexpired debt. Pass monotonic nanoseconds to Table.admit and derive
+millisecond pacing and slot deadlines from the same clock sample. Clamp bucket
+time under the lock and use saturating refill against u64 token debt.
+See [per-IP accounting](../../../docs/DESIGN.md#per-ip-accounting).
 
 `admission.Admission` belongs to one Server and uses the partitioned C/H.
 Maintain the stage gauge and both peaks even with pacing disabled.

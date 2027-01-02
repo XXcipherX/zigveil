@@ -282,11 +282,14 @@ timer, lock nesting, I/O or logging inside the critical section. Hot shared
 addresses can contend on their bucket. Release is O(1) by index. Only enabled
 concurrency dimensions pin entries. A rate-only decision never needs a release.
 
-Represent token debt in thousandths. Each admission adds 1000, each elapsed
-millisecond retires `rate_per_second` units down to zero. Clamp time to the
-bucket's previous maximum because workers can reach the lock out of timestamp
-order. Saturating refill handles long idle gaps. The burst bound keeps debt
-below 2^32 and limits refill time to 60 seconds. Refusals spend nothing.
+Represent token debt in billionths. Each admission adds 1,000,000,000 units.
+Each elapsed nanosecond retires `rate_per_second` units down to zero. At
+1,000,000/s a single token refills in one microsecond even with a burst of one.
+Use one monotonic sample for this calculation and millisecond pacing and
+deadlines. Clamp time to the bucket's previous maximum because workers can
+reach the lock out of timestamp order. Saturating multiplication handles long
+idle gaps. The burst bound keeps debt at or below 10^15 units in a u64 and
+limits refill time to 60 seconds. Refusals spend nothing.
 Socket setup failure rolls back both concurrency claims. Once admitted,
 `slot.staging` determines whether drop still owes both releases. A drained
 prefix releases only staging in reconcile. Fatal setup, stale events, deadline
